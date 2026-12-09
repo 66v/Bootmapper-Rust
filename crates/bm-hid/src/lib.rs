@@ -57,6 +57,9 @@ pub use bm_core::FeatureTransport;
 pub struct HidDevice {
     #[cfg(windows)]
     inner: windows::Handle,
+    /// 디스크립터에 적힌 Feature 리포트의 최대 길이. Windows 가 쓰기 버퍼에 요구하는 길이다.
+    #[cfg(windows)]
+    feature_report_len: usize,
 }
 
 /// 연결된 HID 장치 가운데 벤더 ID 와 제품 ID 가 맞는 것을 모두 찾는다.
@@ -76,7 +79,10 @@ pub fn list_devices(vendor_id: u16, product_id: u16) -> Result<Vec<DeviceEntry>,
 pub fn open(entry: &DeviceEntry) -> Result<HidDevice, HidError> {
     #[cfg(windows)]
     {
-        Ok(HidDevice { inner: windows::Handle::open(&entry.path)? })
+        Ok(HidDevice {
+            inner: windows::Handle::open(&entry.path)?,
+            feature_report_len: usize::from(entry.feature_report_len),
+        })
     }
     #[cfg(not(windows))]
     {
@@ -123,11 +129,60 @@ impl FeatureTransport for HidDevice {
         }
         #[cfg(windows)]
         {
-            self.inner.set_feature(data)
+            self.inner.set_feature(&windows_buffer(data, self.feature_report_len)?)
         }
         #[cfg(not(windows))]
         {
             Err(HidError::Unsupported)
         }
+    }
+}
+
+/// Windows 의 `HidD_SetFeature` 에 넘길 버퍼를 만든다.
+///
+/// Windows 는 이 컬렉션에서 가장 긴 Feature 리포트의 길이(이 키보드는 132)보다 짧은 버퍼를
+/// 받지 않는다. 그래서 8바이트짜리 옵션 쓰기도 132바이트 버퍼로 넘겨야 한다. 늘어난 자리를
+/// Windows 가 키보드로 실제로 내보내는지는 확인하지 못했다. 내보내더라도 문제가 없도록
+/// 펌웨어가 모르는 옵션 번호(`WRITE_PADDING`)로 채운다. 0 으로 채우면 부트로더 진입 명령이 된다.
+///
+/// 더 긴 데이터는 Windows 가 말없이 잘라 보내므로 받지 않는다.
+#[cfg(any(windows, test))]
+fn windows_buffer(data: &[u8], feature_report_len: usize) -> Result<Vec<u8>, HidError> {
+    if data.len() > feature_report_len {
+        return Err(HidError::InvalidArgument("보낼 데이터가 Feature 리포트보다 깁니다"));
+    }
+    let mut buffer = data.to_vec();
+    buffer.resize(feature_report_len, bm_core::protocol::WRITE_PADDING);
+    Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_write_is_padded_with_a_value_the_firmware_ignores() {
+        let buffer = windows_buffer(&[1, 0x89, 7, 0, 0, 0, 0, 0], 132).unwrap();
+
+        assert_eq!(buffer.len(), 132);
+        assert_eq!(buffer[..8], [1, 0x89, 7, 0, 0, 0, 0, 0]);
+        assert!(buffer[8..].iter().all(|&byte| byte == 0xFF));
+        // 8바이트씩 나눴을 때 둘째 바이트가 0 인 패킷이 뒤에 없어야 한다.
+        assert!(buffer.chunks(8).skip(1).all(|packet| packet[1] != 0));
+    }
+
+    #[test]
+    fn full_length_write_goes_out_unchanged() {
+        let data: Vec<u8> = (0..132).map(|value| value as u8).collect();
+
+        assert_eq!(windows_buffer(&data, 132).unwrap(), data);
+    }
+
+    #[test]
+    fn longer_write_is_refused() {
+        assert!(matches!(
+            windows_buffer(&[2; 133], 132),
+            Err(HidError::InvalidArgument(_))
+        ));
     }
 }

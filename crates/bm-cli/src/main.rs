@@ -1,6 +1,7 @@
 //! ps2avrGB 키보드용 명령줄 도구.
 //!
-//! 지금 있는 명령은 키보드의 설정을 바꾸지 않는다. 키보드에서 읽거나, 파일을 읽고 쓴다.
+//! 키보드의 설정을 바꾸는 명령은 `set` 과 `upload` 둘뿐이다. 나머지는 키보드에서 읽거나,
+//! 파일을 읽고 쓴다.
 //!
 //! - `bm list`                    : 연결된 키보드와 펌웨어 버전을 보여 준다.
 //! - `bm keys`                    : 키 번호 표를 보여 준다.
@@ -11,6 +12,8 @@
 //! - `bm compare <종류> <파일>`   : 키보드에서 읽은 값과 저장해 둔 파일을 비교한다.
 //! - `bm check <파일>`            : 저장 파일의 종류를 알아내고 검사한다.
 //! - `bm convert <입력> <출력>`   : 키맵 파일을 `.hex` 와 `.json` 사이에서 바꾼다.
+//! - `bm set <옵션> <값>`         : 옵션 하나를 바꾼다.
+//! - `bm upload qmacro <파일>`    : 저장해 둔 퀵 매크로 파일을 키보드에 올린다.
 //!
 //! 종류는 keymap, macro, qmacro, dualaction 중 하나다.
 
@@ -20,15 +23,17 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use bm_core::device_info::FirmwareKind;
+use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb};
 use bm_core::keys;
 use bm_core::layout::{
-    COLUMNS, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, DUAL_ACTION_COUNT, LAYERS, QUICK_MACRO_COUNT,
-    QUICK_MACRO_SIZE,
+    COLUMNS, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, DUAL_ACTION_COUNT, LAYERS, QUICK_MACRO_BASE_SIZE,
+    QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
 };
 use bm_core::macros::{self, MacroKind};
+use bm_core::options::{LockKey, Setting, FN_LOCK_LED_NONE};
 use bm_core::protocol::{PRODUCT_ID, VENDOR_ID, VENDOR_USAGE_PAGE};
 use bm_core::savefile::{self, Region};
+use bm_core::keyboard::RAINBOW_COLOR_COUNT;
 use bm_core::{BoardLayout, Keyboard};
 use bm_hid::{DeviceEntry, HidDevice};
 
@@ -45,14 +50,41 @@ const USAGE: &str = "\
   bm [-d <번호>] compare <종류> <파일>
   bm check <파일> [--board <기판>]
   bm convert <입력 키맵 파일> <출력 키맵 파일> [--board <기판>] [--force]
+  bm [-d <번호>] set <옵션> <값>
+  bm [-d <번호>] upload qmacro <파일> [--yes]
 
 종류   : keymap | macro | qmacro | dualaction
 파일   : 키맵은 .hex 또는 .json, 매크로와 듀얼 액션은 .hex, 퀵 매크로는 .json
 --keys : 매크로의 내용(입력되는 키)까지 보여 줍니다. 주지 않으면 길이만 보여 줍니다.
 --board: 키보드 없이 파일만 다룰 때의 기판. gb(기본값) | gb4u | gb4u-aikon
 --force: 이미 있는 파일을 덮어씁니다.
+--yes  : upload 가 실제로 키보드에 씁니다. 주지 않으면 바뀔 칸만 알려 줍니다.
 
-키보드가 여러 대 연결돼 있으면 bm list 가 보여 주는 번호를 -d 로 고릅니다.";
+키보드가 여러 대 연결돼 있으면 bm list 가 보여 주는 번호를 -d 로 고릅니다.
+bm set 만 입력하면 바꿀 수 있는 옵션을 보여 줍니다.";
+
+const SET_USAGE: &str = "\
+바꿀 수 있는 옵션:
+  bm set rgb-mode <0~4>               RGB LED 모드. 0 끔, 1 무지개, 2~4 색 1~3
+  bm set rgb-brightness <1~255>       RGB LED 밝기. 한도를 넘으면 키보드가 낮춥니다
+  bm set rgb-color <1~3> <RRGGBB>     RGB 색 1~3
+  bm set rainbow <RRGGBB> x 7         무지개 색 7개
+  bm set fade <0~4>                   무지개 전환 방식. 0 서서히, 1 바로, 2 차례로, 3 고정, 4 흐름
+  bm set rgb-speed <1~250>            RGB 전환 속도
+  bm set key-mode <0~2>               키를 누를 때의 RGB 효과. 0 끔, 1 색, 2 보색
+  bm set key-color <RRGGBB>           키를 누를 때 쓰는 색
+  bm set led-mode <0~4>               풀 LED 모드. 0 끔, 1 숨쉬기, 2 켬, 3 누르면 밝게, 4 누르면 어둡게
+  bm set led-brightness <1~255>       풀 LED 밝기
+  bm set led-off-at-power-on <on|off> 전원을 켤 때 LED 를 끈 상태로 시작
+  bm set esc-tilde <on|off>           Shift+Esc 를 ~ 로
+  bm set fn-lock-led <FN2> <FN3>      FN2, FN3 잠금을 표시할 색. 1~3 또는 none
+  bm set lock-led <num|caps|scroll> <0~6>
+                                      잠금 LED 동작. 0 잠금 표시, 1 항상 켬, 2 항상 끔, 3 반대로,
+                                      4 FN2 잠금, 5 FN3 잠금, 6 FN2/FN3 잠금
+  bm set numlock-layer <0~3>          NumLock 이 켜졌을 때 쓸 레이어. 0 쓰지 않음, 1 FN, 2 FN2, 3 FN3
+  bm set debounce <0~100>             디바운스 값. 예전 클라이언트는 1~10 을 썼습니다
+
+지금 값은 bm info 로 봅니다. RGB LED 개수는 아직 바꿀 수 없습니다.";
 
 /// 다루는 설정의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +131,7 @@ struct Options {
     selection: Option<usize>,
     show_keys: bool,
     force: bool,
+    yes: bool,
     board: Option<FirmwareKind>,
 }
 
@@ -124,6 +157,10 @@ fn main() -> ExitCode {
         ["compare", kind, path] => Kind::parse(kind).and_then(|kind| compare(&options, kind, path)),
         ["check", path] => check(&options, path),
         ["convert", input, output] => convert(&options, input, output),
+        ["set", request @ ..] => set(&options, request),
+        ["upload", kind, path] => {
+            Kind::parse(kind).and_then(|kind| upload(&options, kind, path))
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -153,6 +190,7 @@ fn parse_options(raw: &[String]) -> Result<(Options, Vec<String>), String> {
             }
             "--keys" => options.show_keys = true,
             "--force" => options.force = true,
+            "--yes" => options.yes = true,
             "--board" => {
                 options.board = Some(match iter.next().map(String::as_str) {
                     Some("gb") => FirmwareKind::Gb,
@@ -237,27 +275,67 @@ fn info(options: &Options) -> AnyResult<()> {
     let info = open_keyboard(options.selection)?.read_info()?;
 
     let (major, minor, patch) = info.version;
-    println!("펌웨어        : {} {major}.{minor}.{patch}", info.firmware);
-    println!("RGB LED       : {}개, 모드 {}, 밝기 {}", info.led_count, info.rgb_mode, info.rgb_brightness);
-    println!("풀 LED        : 모드 {}, 밝기 {}", info.full_led_mode, info.full_led_brightness);
-    println!("Shift+Esc = ~ : {}", on_off(info.esc_to_tilde));
-    println!("전원 켤 때 LED 끔 : {}", on_off(info.led_off_at_power_on));
-    println!("NumLock 레이어 : {}", info.numlock_layer);
-    println!("디바운스      : {}", info.debounce);
+    println!("펌웨어          : {} {major}.{minor}.{patch}", info.firmware);
+    println!("RGB LED 개수    : {}", info.led_count);
     println!(
-        "잠금 LED 모드 : Num {}, Caps {}, Scroll {}",
-        info.lock_led_modes[0], info.lock_led_modes[1], info.lock_led_modes[2]
+        "퀵 매크로 한 칸 : {}바이트",
+        if info.has_quick_macro_extra() { QUICK_MACRO_SIZE } else { QUICK_MACRO_BASE_SIZE }
     );
-    println!("퀵 매크로 76바이트 : {}", on_off(info.has_quick_macro_extra()));
+    println!();
+    println!("옵션 (왼쪽 이름을 bm set 에 씁니다)");
+    for (name, value) in setting_lines(&info) {
+        println!("  {name:<20}: {value}");
+    }
     Ok(())
 }
 
 fn on_off(value: bool) -> &'static str {
     if value {
-        "켜짐"
+        "on"
     } else {
-        "꺼짐"
+        "off"
     }
+}
+
+/// FN 잠금 표시 값을 화면에 쓰는 글로 바꾼다. 색 번호는 1부터 센다.
+fn fn_lock_text(value: u8) -> String {
+    if value == FN_LOCK_LED_NONE {
+        "none".to_string()
+    } else {
+        (u16::from(value) + 1).to_string()
+    }
+}
+
+/// 바꿀 수 있는 옵션의 이름과 지금 값. 이름은 `bm set` 에 쓰는 것과 같다.
+fn setting_lines(info: &DeviceInfo) -> Vec<(&'static str, String)> {
+    let join = |colors: &[Rgb]| colors.iter().map(Rgb::to_string).collect::<Vec<_>>().join(" ");
+    vec![
+        ("rgb-mode", info.rgb_mode.to_string()),
+        ("rgb-brightness", info.rgb_brightness.to_string()),
+        ("rgb-color", join(&info.colors)),
+        ("rainbow", join(&info.rainbow)),
+        ("fade", info.fade_type.to_string()),
+        ("rgb-speed", info.transition_delay.to_string()),
+        ("key-mode", info.key_event_mode.to_string()),
+        ("key-color", info.key_color.to_string()),
+        ("led-mode", info.full_led_mode.to_string()),
+        ("led-brightness", info.full_led_brightness.to_string()),
+        ("led-off-at-power-on", on_off(info.led_off_at_power_on).to_string()),
+        ("esc-tilde", on_off(info.esc_to_tilde).to_string()),
+        (
+            "fn-lock-led",
+            format!("{} {}", fn_lock_text(info.fn2_lock_led), fn_lock_text(info.fn3_lock_led)),
+        ),
+        (
+            "lock-led",
+            format!(
+                "num {}, caps {}, scroll {}",
+                info.lock_led_modes[0], info.lock_led_modes[1], info.lock_led_modes[2]
+            ),
+        ),
+        ("numlock-layer", info.numlock_layer.to_string()),
+        ("debounce", info.debounce.to_string()),
+    ]
 }
 
 fn hex_line(bytes: &[u8]) -> String {
@@ -287,14 +365,8 @@ fn load_from_device(options: &Options, kind: Kind) -> AnyResult<Loaded> {
             all
         }
         Kind::QuickMacro => {
-            let with_extra = keyboard.read_info()?.has_quick_macro_extra();
-            let mut all = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_SIZE);
-            for index in 0..QUICK_MACRO_COUNT {
-                let mut slot = keyboard.read_quick_macro(index, with_extra)?;
-                quick_slot_size = slot.len();
-                slot.resize(QUICK_MACRO_SIZE, 0);
-                all.extend(slot);
-            }
+            let (all, slot_size) = read_quick_macros(&keyboard)?;
+            quick_slot_size = slot_size;
             all
         }
         Kind::DualAction => {
@@ -641,4 +713,220 @@ fn check(options: &Options, path: &str) -> AnyResult<()> {
 fn convert(options: &Options, input: &str, output: &str) -> AnyResult<()> {
     let loaded = load_from_file(input, Kind::Keymap, offline_layout(options))?;
     write_and_verify(Kind::Keymap, output, &loaded, options.force)
+}
+
+/// 키보드의 퀵 매크로 12칸을 읽는다.
+///
+/// 칸마다 76바이트로 맞춰 이어 붙이고, 키보드가 실제로 돌려준 한 칸의 크기를 함께 돌려준다.
+fn read_quick_macros(keyboard: &Keyboard<HidDevice>) -> AnyResult<(Vec<u8>, usize)> {
+    let with_extra = keyboard.read_info()?.has_quick_macro_extra();
+    let mut slot_size = QUICK_MACRO_SIZE;
+    let mut all = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_SIZE);
+    for index in 0..QUICK_MACRO_COUNT {
+        let mut slot = keyboard.read_quick_macro(index, with_extra)?;
+        slot_size = slot.len();
+        slot.resize(QUICK_MACRO_SIZE, 0);
+        all.extend(slot);
+    }
+    Ok((all, slot_size))
+}
+
+/// `bm set` 이 받은 요청.
+enum SetRequest {
+    One(Setting),
+    Rainbow([Rgb; RAINBOW_COLOR_COUNT]),
+}
+
+fn parse_number(name: &str, word: &str) -> AnyResult<u8> {
+    word.parse()
+        .map_err(|_| format!("{name} 의 값 {word} 은(는) 0~255 사이의 숫자가 아닙니다.").into())
+}
+
+fn parse_color(word: &str) -> AnyResult<Rgb> {
+    Rgb::from_hex(word)
+        .ok_or_else(|| format!("색 {word} 은(는) RRGGBB 형식이 아닙니다. 예: FF8800").into())
+}
+
+fn parse_on_off(name: &str, word: &str) -> AnyResult<bool> {
+    match word {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("{name} 의 값은 on 또는 off 입니다. 받은 값: {word}").into()),
+    }
+}
+
+/// FN 잠금 표시 색. 화면에서는 1~3 으로 쓰고, 펌웨어에는 0~2 로 보낸다.
+fn parse_fn_lock(word: &str) -> AnyResult<u8> {
+    match word {
+        "none" => Ok(FN_LOCK_LED_NONE),
+        "1" => Ok(0),
+        "2" => Ok(1),
+        "3" => Ok(2),
+        _ => Err(format!("fn-lock-led 의 값은 1~3 또는 none 입니다. 받은 값: {word}").into()),
+    }
+}
+
+fn parse_set_request(words: &[&str]) -> AnyResult<SetRequest> {
+    let (name, values) = match words {
+        [name, values @ ..] => (*name, values),
+        [] => return Err(SET_USAGE.into()),
+    };
+    let number = |word: &str| parse_number(name, word);
+
+    let setting = match (name, values) {
+        ("rgb-mode", [value]) => Setting::RgbMode(number(value)?),
+        ("rgb-brightness", [value]) => Setting::RgbBrightness(number(value)?),
+        ("rgb-color", [slot, color]) => {
+            Setting::RgbColor { slot: number(slot)?, color: parse_color(color)? }
+        }
+        ("rainbow", colors) if colors.len() == RAINBOW_COLOR_COUNT => {
+            let mut parsed = [Rgb { r: 0, g: 0, b: 0 }; RAINBOW_COLOR_COUNT];
+            for (slot, word) in parsed.iter_mut().zip(colors) {
+                *slot = parse_color(word)?;
+            }
+            return Ok(SetRequest::Rainbow(parsed));
+        }
+        ("fade", [value]) => Setting::FadeType(number(value)?),
+        ("rgb-speed", [value]) => Setting::TransitionDelay(number(value)?),
+        ("key-mode", [value]) => Setting::KeyEventMode(number(value)?),
+        ("key-color", [color]) => Setting::KeyColor(parse_color(color)?),
+        ("led-mode", [value]) => Setting::FullLedMode(number(value)?),
+        ("led-brightness", [value]) => Setting::FullLedBrightness(number(value)?),
+        ("led-off-at-power-on", [value]) => Setting::LedOffAtPowerOn(parse_on_off(name, value)?),
+        ("esc-tilde", [value]) => Setting::EscToTilde(parse_on_off(name, value)?),
+        ("fn-lock-led", [fn2, fn3]) => {
+            Setting::FnLockLed { fn2: parse_fn_lock(fn2)?, fn3: parse_fn_lock(fn3)? }
+        }
+        ("lock-led", [key, mode]) => {
+            let key = match *key {
+                "num" => LockKey::Num,
+                "caps" => LockKey::Caps,
+                "scroll" => LockKey::Scroll,
+                other => {
+                    return Err(format!(
+                        "lock-led 의 대상은 num, caps, scroll 중 하나입니다. 받은 값: {other}"
+                    )
+                    .into())
+                }
+            };
+            Setting::LockLed { key, mode: number(mode)? }
+        }
+        ("numlock-layer", [value]) => Setting::NumlockLayer(number(value)?),
+        ("debounce", [value]) => Setting::Debounce(number(value)?),
+        _ => {
+            return Err(format!(
+                "알 수 없는 옵션이거나 값의 개수가 맞지 않습니다: {}\n{SET_USAGE}",
+                words.join(" ")
+            )
+            .into())
+        }
+    };
+    Ok(SetRequest::One(setting))
+}
+
+/// 옵션 하나를 바꾸고, 바꾸기 전과 후의 값을 보여 준다.
+fn set(options: &Options, words: &[&str]) -> AnyResult<()> {
+    if words.is_empty() {
+        println!("{SET_USAGE}");
+        return Ok(());
+    }
+    let request = parse_set_request(words)?;
+    // 키보드를 열기 전에 값의 범위부터 본다.
+    if let SetRequest::One(setting) = &request {
+        setting.validate()?;
+    }
+
+    let keyboard = open_keyboard(options.selection)?;
+    let before = keyboard.read_info()?;
+    let after = match &request {
+        SetRequest::One(setting) => keyboard.apply_setting(setting)?,
+        SetRequest::Rainbow(colors) => keyboard.write_rainbow(colors)?,
+    };
+
+    let name = words[0];
+    let value_of = |info: &DeviceInfo| {
+        setting_lines(info)
+            .into_iter()
+            .find(|(line, _)| *line == name)
+            .map(|(_, value)| value)
+            .unwrap_or_default()
+    };
+    let (old, new) = (value_of(&before), value_of(&after));
+    if old == new {
+        println!("{name}: {new} (바꾸기 전과 같습니다)");
+    } else {
+        println!("{name}: {old} → {new}");
+    }
+    if let SetRequest::One(Setting::RgbBrightness(wanted)) = request {
+        if after.rgb_brightness != wanted {
+            println!("키보드가 LED 개수에 따른 한도에 맞춰 {wanted} 보다 낮췄습니다.");
+        }
+    }
+    println!("키보드에서 다시 읽어 확인했습니다.");
+    Ok(())
+}
+
+/// 저장해 둔 파일을 키보드에 올린다. 지금은 퀵 매크로만 된다.
+///
+/// `--yes` 가 없으면 쓰지 않고, 키보드와 파일이 다른 칸만 알려 준다. 매크로의 내용은 보여 주지 않는다.
+fn upload(options: &Options, kind: Kind, path: &str) -> AnyResult<()> {
+    if kind != Kind::QuickMacro {
+        return Err(format!(
+            "{} 은(는) 아직 올릴 수 없습니다. 플래시에 저장되는 값이라 부트로더를 거쳐야 합니다. 지금은 qmacro 만 됩니다.",
+            kind.name()
+        )
+        .into());
+    }
+    if extension(path) != "json" {
+        return Err(wrong_extension(kind, &extension(path)));
+    }
+    let file = savefile::quick_macros_from_json(&std::fs::read_to_string(path)?)?;
+    let data: Vec<u8> = (0..QUICK_MACRO_COUNT).flat_map(|index| file.full_slot(index)).collect();
+
+    let keyboard = open_keyboard(options.selection)?;
+    let info = keyboard.read_info()?;
+    if !info.has_quick_macro_extra() {
+        let (major, minor, patch) = info.version;
+        return Err(format!(
+            "펌웨어 {major}.{minor}.{patch} 에는 퀵 매크로를 올릴 수 없습니다. 1.5.0 이상에서만 확인했습니다."
+        )
+        .into());
+    }
+    let (current, _) = read_quick_macros(&keyboard)?;
+    let different: Vec<String> = current
+        .chunks(QUICK_MACRO_SIZE)
+        .zip(data.chunks(QUICK_MACRO_SIZE))
+        .enumerate()
+        .filter(|(_, (on_keyboard, in_file))| on_keyboard != in_file)
+        .map(|(index, _)| (index + 1).to_string())
+        .collect();
+
+    if file.slot_size != QUICK_MACRO_SIZE {
+        println!(
+            "파일의 한 칸은 {}바이트입니다. 뒤를 0 으로 채워 76바이트로 올립니다.",
+            file.slot_size
+        );
+    }
+    if different.is_empty() {
+        println!("키보드의 퀵 매크로 {QUICK_MACRO_COUNT}칸이 이미 파일과 같습니다.");
+    } else {
+        println!(
+            "키보드와 파일이 다른 칸: {} ({QUICK_MACRO_COUNT}칸 중 {}칸)",
+            different.join(", "),
+            different.len()
+        );
+    }
+    if !options.yes {
+        if !different.is_empty() {
+            println!("아직 쓰지 않았습니다. 올리면 이 칸들이 파일의 내용으로 바뀝니다.");
+            println!("올리려면 --yes 를 붙여 다시 실행하세요.");
+        }
+        return Ok(());
+    }
+
+    keyboard.write_quick_macros(&data)?;
+    println!(
+        "퀵 매크로를 올렸습니다. 키보드에서 다시 읽어 {QUICK_MACRO_COUNT}칸이 파일과 같은지 확인했습니다."
+    );
+    Ok(())
 }
