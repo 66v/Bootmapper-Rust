@@ -10,11 +10,18 @@ pub mod keyboard;
 pub mod keys;
 pub mod layout;
 pub mod macros;
+pub mod options;
 pub mod protocol;
 pub mod savefile;
 pub mod transport;
 
+#[cfg(test)]
+mod keyboard_write_tests;
+#[cfg(test)]
+mod sim;
+
 pub use device_info::{DeviceInfo, FirmwareKind, ParseError, Rgb};
-pub use keyboard::{Keyboard, ReadError};
+pub use keyboard::{Keyboard, ReadError, WriteError};
+pub use options::{LockKey, Setting, SettingError};
 pub use layout::BoardLayout;
 pub use transport::FeatureTransport;

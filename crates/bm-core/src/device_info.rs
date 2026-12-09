@@ -20,6 +20,28 @@ impl Rgb {
     fn from_grb(bytes: &[u8]) -> Self {
         Rgb { g: bytes[0], r: bytes[1], b: bytes[2] }
     }
+
+    /// 펌웨어 순서(초록, 빨강, 파랑) 3바이트로 바꾼다.
+    pub fn to_grb(self) -> [u8; 3] {
+        [self.g, self.r, self.b]
+    }
+
+    /// `RRGGBB` 여섯 글자에서 만든다. 앞에 `#` 이 있어도 된다.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let part = |start: usize| u8::from_str_radix(&digits[start..start + 2], 16).ok();
+        Some(Rgb { r: part(0)?, g: part(2)?, b: part(4)? })
+    }
+}
+
+impl fmt::Display for Rgb {
+    /// `RRGGBB` 여섯 글자로 쓴다.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
 }
 
 /// 펌웨어 종류. (`version.h` 의 `FIRMWARE_*`)
@@ -126,29 +148,29 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 // option_info_t 안에서의 위치.
-const OFFSET_SIZE: usize = 0;
-const OFFSET_LED_COUNT: usize = 1;
-const OFFSET_RGB_MODE: usize = 2;
-const OFFSET_RGB_BRIGHTNESS: usize = 3;
-const OFFSET_COLORS: usize = 4;
-const OFFSET_RAINBOW: usize = 13;
-const OFFSET_KEY_EVENT_MODE: usize = 34;
-const OFFSET_KEY_COLOR: usize = 35;
-const OFFSET_FADE_TYPE: usize = 38;
-const OFFSET_TRANSITION_DELAY: usize = 39;
-const OFFSET_FULL_LED_MODE: usize = 40;
-const OFFSET_FULL_LED_BRIGHTNESS: usize = 41;
-const OFFSET_ENABLE_OPTION: usize = 42;
-const OFFSET_FN_LOCK: usize = 43;
-const OFFSET_VERSION: usize = 44;
-const OFFSET_FIRMWARE: usize = 47;
-const OFFSET_LOCK_LED: usize = 48;
-const OFFSET_NUMLOCK_LAYER: usize = 51;
-const OFFSET_DEBOUNCE: usize = 52;
+pub(crate) const OFFSET_SIZE: usize = 0;
+pub(crate) const OFFSET_LED_COUNT: usize = 1;
+pub(crate) const OFFSET_RGB_MODE: usize = 2;
+pub(crate) const OFFSET_RGB_BRIGHTNESS: usize = 3;
+pub(crate) const OFFSET_COLORS: usize = 4;
+pub(crate) const OFFSET_RAINBOW: usize = 13;
+pub(crate) const OFFSET_KEY_EVENT_MODE: usize = 34;
+pub(crate) const OFFSET_KEY_COLOR: usize = 35;
+pub(crate) const OFFSET_FADE_TYPE: usize = 38;
+pub(crate) const OFFSET_TRANSITION_DELAY: usize = 39;
+pub(crate) const OFFSET_FULL_LED_MODE: usize = 40;
+pub(crate) const OFFSET_FULL_LED_BRIGHTNESS: usize = 41;
+pub(crate) const OFFSET_ENABLE_OPTION: usize = 42;
+pub(crate) const OFFSET_FN_LOCK: usize = 43;
+pub(crate) const OFFSET_VERSION: usize = 44;
+pub(crate) const OFFSET_FIRMWARE: usize = 47;
+pub(crate) const OFFSET_LOCK_LED: usize = 48;
+pub(crate) const OFFSET_NUMLOCK_LAYER: usize = 51;
+pub(crate) const OFFSET_DEBOUNCE: usize = 52;
 
 // enableoption 의 비트. 0 이 켜짐이다. (`eeprominfo.h` 의 `OPTION_ON`)
-const BIT_ESC_TO_TILDE: u8 = 3;
-const BIT_LED_OFF_DEFAULT: u8 = 5;
+pub(crate) const BIT_ESC_TO_TILDE: u8 = 3;
+pub(crate) const BIT_LED_OFF_DEFAULT: u8 = 5;
 
 impl DeviceInfo {
     /// 키보드가 보낸 바이트에서 설정 정보를 읽는다.

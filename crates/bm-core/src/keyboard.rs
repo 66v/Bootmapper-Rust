@@ -1,18 +1,33 @@
-//! 키보드에서 값을 읽어 오는 동작.
+//! 키보드에서 값을 읽어 오고, 키보드에 값을 쓰는 동작.
 //!
-//! 여기 있는 함수는 모두 읽기만 한다. 요청 길이는 `protocol` 과 `layout` 의 상수에서만
-//! 가져온다. 길이 101(부트매퍼 모드 켜기/끄기)처럼 읽기 요청인데 상태를 바꾸는 값이 있어서,
-//! 길이를 직접 숫자로 적지 않는다.
+//! 요청 길이는 `protocol` 과 `layout` 의 상수에서만 가져온다. 길이 101(부트매퍼 모드
+//! 켜기/끄기)처럼 읽기 요청인데 상태를 바꾸는 값이 있어서, 길이를 직접 숫자로 적지 않는다.
+//!
+//! 이름이 `read_` 로 시작하는 함수는 읽기만 한다. 쓰는 함수는 셋이고, 모두 쓴 뒤에 다시
+//! 읽어서 값이 들어갔는지 확인한다.
+//!
+//! - `apply_setting`      : 옵션 하나. 8바이트 한 패킷이다.
+//! - `write_rainbow`      : 무지개 색 7개.
+//! - `write_quick_macros` : 퀵 매크로 12칸 전체.
+//!
+//! 키맵, 커스텀 매크로, 듀얼 액션은 플래시에 있어서 부트로더로만 쓸 수 있다. 여기에는 없다.
 
 use std::fmt;
 
-use crate::device_info::{DeviceInfo, ParseError};
+use crate::device_info::{DeviceInfo, ParseError, Rgb};
 use crate::layout::{
     BoardLayout, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, DUAL_ACTION_REGION_SIZE, LAYERS,
-    QUICK_MACRO_BASE_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_EXTRA_SIZE,
+    QUICK_MACRO_BASE_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_EXTRA_SIZE, QUICK_MACRO_SIZE,
 };
-use crate::protocol::{get_length, REPORT_ID_OPTION};
+use crate::options::{Setting, SettingError};
+use crate::protocol::{
+    get_length, option_index, ready_length, BOOT_REPORT_HEADER_SIZE, BOOT_REPORT_SIZE,
+    REPORT_ID_BOOT, REPORT_ID_OPTION, WRITE_CHUNK_SIZE, WRITE_PADDING,
+};
 use crate::transport::FeatureTransport;
+
+/// 무지개 색의 개수.
+pub const RAINBOW_COLOR_COUNT: usize = 7;
 
 /// 읽기에 실패한 이유.
 #[derive(Debug)]
@@ -41,6 +56,60 @@ impl<E: fmt::Display> fmt::Display for ReadError<E> {
 }
 
 impl<E: fmt::Debug + fmt::Display> std::error::Error for ReadError<E> {}
+
+/// 쓰기에 실패한 이유.
+#[derive(Debug)]
+pub enum WriteError<E> {
+    /// 쓰는 요청이 실패했다.
+    Transport(E),
+    /// 쓰기 전후에 읽는 요청이 실패했다.
+    Read(ReadError<E>),
+    /// 옵션 값이 범위를 벗어났다. 아무것도 보내지 않았다.
+    Setting(SettingError),
+    /// 데이터 길이가 맞지 않는다. 아무것도 보내지 않았다.
+    WrongLength { expected: usize, found: usize },
+    /// 퀵 매크로를 76바이트로 쓰지 않는 예전 펌웨어다. 아무것도 보내지 않았다.
+    FirmwareTooOld { version: (u8, u8, u8) },
+    /// 옵션을 보냈지만 다시 읽은 설정 정보에 그 값이 없다.
+    NotApplied,
+    /// 무지개 색을 보냈지만 다시 읽은 색이 다르다.
+    RainbowMismatch,
+    /// 퀵 매크로를 보냈지만 다시 읽은 내용이 다르다. `slots` 는 다른 칸의 번호(0부터)다.
+    QuickMacroMismatch { slots: Vec<usize> },
+}
+
+impl<E: fmt::Display> fmt::Display for WriteError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::Transport(error) => write!(f, "{error}"),
+            WriteError::Read(error) => write!(f, "{error}"),
+            WriteError::Setting(error) => write!(f, "{error}"),
+            WriteError::WrongLength { expected, found } => {
+                write!(f, "데이터가 {expected}바이트여야 하는데 {found}바이트입니다")
+            }
+            WriteError::FirmwareTooOld { version: (major, minor, patch) } => write!(
+                f,
+                "펌웨어 {major}.{minor}.{patch} 에는 퀵 매크로를 올릴 수 없습니다. 1.5.0 이상에서만 확인했습니다"
+            ),
+            WriteError::NotApplied => {
+                write!(f, "값을 보냈지만 키보드에서 다시 읽은 설정에 반영돼 있지 않습니다")
+            }
+            WriteError::RainbowMismatch => {
+                write!(f, "무지개 색을 보냈지만 키보드에서 다시 읽은 색이 다릅니다")
+            }
+            WriteError::QuickMacroMismatch { slots } => {
+                let numbers: Vec<String> = slots.iter().map(|slot| (slot + 1).to_string()).collect();
+                write!(
+                    f,
+                    "퀵 매크로를 보냈지만 키보드에서 다시 읽은 내용이 다릅니다. 다른 칸: {}",
+                    numbers.join(", ")
+                )
+            }
+        }
+    }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for WriteError<E> {}
 
 /// 통로 하나를 통해 키보드와 이야기한다.
 pub struct Keyboard<T: FeatureTransport> {
@@ -113,6 +182,128 @@ impl<T: FeatureTransport> Keyboard<T> {
             slot.extend(self.read(get_length::QUICK_MACRO_EXTRA_1 + index, QUICK_MACRO_EXTRA_SIZE)?);
         }
         Ok(slot)
+    }
+
+    /// 옵션 하나를 바꾸고, 설정 정보를 다시 읽어 그 값이 들어갔는지 확인한다.
+    ///
+    /// 돌려주는 값은 바꾼 뒤의 설정 정보다. 값이 범위 밖이면 아무것도 보내지 않는다.
+    pub fn apply_setting(&self, setting: &Setting) -> Result<DeviceInfo, WriteError<T::Error>> {
+        let packet = setting.packet().map_err(WriteError::Setting)?;
+        self.transport.set_feature(&packet).map_err(WriteError::Transport)?;
+
+        let info = self.read_info().map_err(WriteError::Read)?;
+        if !setting.is_reflected_in(&info) {
+            return Err(WriteError::NotApplied);
+        }
+        Ok(info)
+    }
+
+    /// 무지개 색 7개를 바꾸고, 설정 정보를 다시 읽어 확인한다.
+    ///
+    /// 준비 요청을 먼저 보내고, 리포트 ID 2 로 한 번에 쓴다. 펌웨어는 이 쓰기를 8바이트씩
+    /// 나눠 받는다. 첫 패킷은 순서를 세는 데만 쓰고, 둘째~넷째 패킷에서 색을 두 개씩,
+    /// 다섯째 패킷에서 마지막 색을 받는다. (`ledrender.c` 의 `OPTION_INDEX_COLOR_RAINBOW`)
+    pub fn write_rainbow(
+        &self,
+        colors: &[Rgb; RAINBOW_COLOR_COUNT],
+    ) -> Result<DeviceInfo, WriteError<T::Error>> {
+        // 색이 든 패킷 뒤는 펌웨어가 모르는 옵션 번호로 채운다. 0 으로 두면 안 된다.
+        let mut report = vec![WRITE_PADDING; BOOT_REPORT_SIZE];
+        report[..WRITE_CHUNK_SIZE].fill(0);
+        report[0] = REPORT_ID_BOOT;
+        report[1] = option_index::COLOR_RAINBOW;
+        for (number, pair) in colors.chunks(2).enumerate() {
+            let start = (number + 1) * WRITE_CHUNK_SIZE;
+            let packet = &mut report[start..start + WRITE_CHUNK_SIZE];
+            packet.fill(0);
+            packet[1] = option_index::COLOR_RAINBOW;
+            for (position, color) in pair.iter().enumerate() {
+                packet[2 + position * 3..5 + position * 3].copy_from_slice(&color.to_grb());
+            }
+        }
+
+        self.transport
+            .get_feature(REPORT_ID_BOOT, ready_length::RAINBOW)
+            .map_err(WriteError::Transport)?;
+        self.transport.set_feature(&report).map_err(WriteError::Transport)?;
+
+        let info = self.read_info().map_err(WriteError::Read)?;
+        if &info.rainbow != colors {
+            return Err(WriteError::RainbowMismatch);
+        }
+        Ok(info)
+    }
+
+    /// 퀵 매크로 12칸을 모두 쓰고, 다시 읽어서 같은지 확인한다.
+    ///
+    /// `data` 는 칸마다 76바이트씩 12칸, 912바이트다. 항상 앞 48바이트 영역과 뒤 28바이트
+    /// 영역을 둘 다 쓴다. 앞 영역만 쓰면 뒤 영역에 예전 내용이 남아 매크로 끝에 엉뚱한 키가
+    /// 붙기 때문이다.
+    pub fn write_quick_macros(&self, data: &[u8]) -> Result<(), WriteError<T::Error>> {
+        let expected = QUICK_MACRO_COUNT * QUICK_MACRO_SIZE;
+        if data.len() != expected {
+            return Err(WriteError::WrongLength { expected, found: data.len() });
+        }
+        let info = self.read_info().map_err(WriteError::Read)?;
+        if !info.has_quick_macro_extra() {
+            return Err(WriteError::FirmwareTooOld { version: info.version });
+        }
+
+        let mut base = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_BASE_SIZE);
+        let mut extra = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_EXTRA_SIZE);
+        for slot in data.chunks(QUICK_MACRO_SIZE) {
+            base.extend_from_slice(&slot[..QUICK_MACRO_BASE_SIZE]);
+            extra.extend_from_slice(&slot[QUICK_MACRO_BASE_SIZE..]);
+        }
+        self.write_quick_region(get_length::QUICK_MACRO_1, QUICK_MACRO_BASE_SIZE, &base)?;
+        self.write_quick_region(get_length::QUICK_MACRO_EXTRA_1, QUICK_MACRO_EXTRA_SIZE, &extra)?;
+
+        let mut different = Vec::new();
+        for (index, wanted) in data.chunks(QUICK_MACRO_SIZE).enumerate() {
+            if self.read_quick_macro(index, true).map_err(WriteError::Read)? != wanted {
+                different.push(index);
+            }
+        }
+        if !different.is_empty() {
+            return Err(WriteError::QuickMacroMismatch { slots: different });
+        }
+        Ok(())
+    }
+
+    /// 퀵 매크로 영역 하나(앞 영역 또는 뒤 영역)를 처음부터 끝까지 쓴다.
+    ///
+    /// 한 번의 쓰기는 132바이트로 고정이고, 그중 앞 2바이트를 뺀 130바이트가 준비 요청으로
+    /// 고른 칸의 처음부터 **칸 경계를 넘어 이어서** 저장된다. 130 은 칸 크기의 배수가 아니라서
+    /// 다음 칸의 앞부분까지 덮는다. 그래서 그 자리에는 0 이 아니라 **다음 칸에 실제로 들어갈
+    /// 내용**을 넣는다. 다음 쓰기가 같은 내용을 한 번 더 쓰게 되지만, 펌웨어가 값이 같은
+    /// 바이트는 다시 쓰지 않으므로 EEPROM 수명에는 영향이 없다.
+    ///
+    /// 마지막 쓰기는 영역 끝을 넘는다. 넘는 부분은 펌웨어가 버린다. (`updateQuickMacro`)
+    fn write_quick_region(
+        &self,
+        first_ready_length: usize,
+        slot_size: usize,
+        image: &[u8],
+    ) -> Result<(), WriteError<T::Error>> {
+        let payload_size = BOOT_REPORT_SIZE - BOOT_REPORT_HEADER_SIZE;
+        // 앞 영역(48바이트)은 2칸, 뒤 영역(28바이트)은 4칸씩 나아간다.
+        let slots_per_write = payload_size / slot_size;
+
+        for first_slot in (0..QUICK_MACRO_COUNT).step_by(slots_per_write) {
+            let start = first_slot * slot_size;
+            let end = (start + payload_size).min(image.len());
+
+            let mut report = vec![0u8; BOOT_REPORT_SIZE];
+            report[0] = REPORT_ID_BOOT;
+            report[BOOT_REPORT_HEADER_SIZE..BOOT_REPORT_HEADER_SIZE + (end - start)]
+                .copy_from_slice(&image[start..end]);
+
+            self.transport
+                .get_feature(REPORT_ID_BOOT, first_ready_length + first_slot)
+                .map_err(WriteError::Transport)?;
+            self.transport.set_feature(&report).map_err(WriteError::Transport)?;
+        }
+        Ok(())
     }
 }
 
