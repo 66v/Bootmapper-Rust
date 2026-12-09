@@ -1,0 +1,14 @@
+[package]
+name = "bm-cli"
+description = "Command line tool for ps2avrGB keyboards."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "bm"
+path = "src/main.rs"
+
+[dependencies]
+bm-core = { path = "../bm-core" }
+bm-hid = { path = "../bm-hid" }

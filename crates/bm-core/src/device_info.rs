@@ -1,0 +1,314 @@
+//! 설정 정보(`option_info_t`, 53바이트) 해석.
+//!
+//! 펌웨어의 `options.h` 구조체를 바이트 순서 그대로 옮긴 것이다.
+//! 색은 펌웨어가 초록, 빨강, 파랑 순서로 보낸다.
+
+use std::fmt;
+
+use crate::protocol::INFO_SIZE;
+
+/// LED 색 하나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    /// 펌웨어 순서(초록, 빨강, 파랑) 3바이트에서 만든다.
+    fn from_grb(bytes: &[u8]) -> Self {
+        Rgb { g: bytes[0], r: bytes[1], b: bytes[2] }
+    }
+}
+
+/// 펌웨어 종류. (`version.h` 의 `FIRMWARE_*`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirmwareKind {
+    Gb,
+    Gb4u,
+    GbSplit,
+    Gb4uSplit,
+    Gb4uAikon,
+    /// 이 프로그램이 모르는 값.
+    Unknown(u8),
+}
+
+impl FirmwareKind {
+    fn from_byte(value: u8) -> Self {
+        match value {
+            0 => FirmwareKind::Gb,
+            1 => FirmwareKind::Gb4u,
+            2 => FirmwareKind::GbSplit,
+            3 => FirmwareKind::Gb4uSplit,
+            4 => FirmwareKind::Gb4uAikon,
+            other => FirmwareKind::Unknown(other),
+        }
+    }
+
+    /// 키맵의 행 수. 열은 모두 8이다. (`hardwareinfo.h` 의 `ROWS`)
+    pub fn rows(self) -> Option<usize> {
+        match self {
+            FirmwareKind::Gb | FirmwareKind::GbSplit => Some(15),
+            FirmwareKind::Gb4u | FirmwareKind::Gb4uSplit => Some(17),
+            FirmwareKind::Gb4uAikon => Some(18),
+            FirmwareKind::Unknown(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for FirmwareKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FirmwareKind::Gb => write!(f, "ps2avrGB"),
+            FirmwareKind::Gb4u => write!(f, "ps2avrGB4U"),
+            FirmwareKind::GbSplit => write!(f, "ps2avrGB split"),
+            FirmwareKind::Gb4uSplit => write!(f, "ps2avrGB4U split"),
+            FirmwareKind::Gb4uAikon => write!(f, "ps2avrGB4U AIKON"),
+            FirmwareKind::Unknown(value) => write!(f, "unknown ({value})"),
+        }
+    }
+}
+
+/// 설정 정보 한 벌.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub led_count: u8,
+    pub rgb_mode: u8,
+    pub rgb_brightness: u8,
+    pub colors: [Rgb; 3],
+    pub rainbow: [Rgb; 7],
+    pub key_event_mode: u8,
+    pub key_color: Rgb,
+    pub fade_type: u8,
+    pub transition_delay: u8,
+    pub full_led_mode: u8,
+    pub full_led_brightness: u8,
+    /// `Shift + Esc` 를 `~` 로 바꾸는 옵션.
+    pub esc_to_tilde: bool,
+    /// 전원을 켤 때 LED 를 끈 상태로 시작하는 옵션.
+    pub led_off_at_power_on: bool,
+    /// FN2 잠금 표시 색 번호. 15 는 표시 안 함.
+    pub fn2_lock_led: u8,
+    /// FN3 잠금 표시 색 번호. 15 는 표시 안 함.
+    pub fn3_lock_led: u8,
+    /// 펌웨어 버전 (major, minor, patch).
+    pub version: (u8, u8, u8),
+    pub firmware: FirmwareKind,
+    /// Num / Caps / Scroll 잠금 LED 의 동작 방식.
+    pub lock_led_modes: [u8; 3],
+    pub numlock_layer: u8,
+    pub debounce: u8,
+}
+
+/// 설정 정보를 해석하지 못한 이유.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    /// 받은 데이터가 53바이트보다 짧다.
+    TooShort { actual: usize },
+    /// 첫 바이트(구조체 크기)가 53 이 아니다. 펌웨어 1.2 보다 오래됐거나 다른 장치다.
+    UnexpectedSize { reported: u8 },
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseError::TooShort { actual } => {
+                write!(f, "설정 정보가 {INFO_SIZE}바이트보다 짧습니다 ({actual}바이트)")
+            }
+            ParseError::UnexpectedSize { reported } => {
+                write!(f, "설정 정보의 크기 값이 {INFO_SIZE} 이 아닙니다 ({reported})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+// option_info_t 안에서의 위치.
+const OFFSET_SIZE: usize = 0;
+const OFFSET_LED_COUNT: usize = 1;
+const OFFSET_RGB_MODE: usize = 2;
+const OFFSET_RGB_BRIGHTNESS: usize = 3;
+const OFFSET_COLORS: usize = 4;
+const OFFSET_RAINBOW: usize = 13;
+const OFFSET_KEY_EVENT_MODE: usize = 34;
+const OFFSET_KEY_COLOR: usize = 35;
+const OFFSET_FADE_TYPE: usize = 38;
+const OFFSET_TRANSITION_DELAY: usize = 39;
+const OFFSET_FULL_LED_MODE: usize = 40;
+const OFFSET_FULL_LED_BRIGHTNESS: usize = 41;
+const OFFSET_ENABLE_OPTION: usize = 42;
+const OFFSET_FN_LOCK: usize = 43;
+const OFFSET_VERSION: usize = 44;
+const OFFSET_FIRMWARE: usize = 47;
+const OFFSET_LOCK_LED: usize = 48;
+const OFFSET_NUMLOCK_LAYER: usize = 51;
+const OFFSET_DEBOUNCE: usize = 52;
+
+// enableoption 의 비트. 0 이 켜짐이다. (`eeprominfo.h` 의 `OPTION_ON`)
+const BIT_ESC_TO_TILDE: u8 = 3;
+const BIT_LED_OFF_DEFAULT: u8 = 5;
+
+impl DeviceInfo {
+    /// 키보드가 보낸 바이트에서 설정 정보를 읽는다.
+    ///
+    /// 요청 길이(100)가 응답(53)보다 길어서 뒤에 쓰지 않는 바이트가 붙어 온다. 앞 53바이트만 본다.
+    pub fn parse(data: &[u8]) -> Result<Self, ParseError> {
+        if data.len() < INFO_SIZE {
+            return Err(ParseError::TooShort { actual: data.len() });
+        }
+        if usize::from(data[OFFSET_SIZE]) != INFO_SIZE {
+            return Err(ParseError::UnexpectedSize { reported: data[OFFSET_SIZE] });
+        }
+
+        let rgb_at = |offset: usize| Rgb::from_grb(&data[offset..offset + 3]);
+        let option_on = |bit: u8| (data[OFFSET_ENABLE_OPTION] >> bit) & 1 == 0;
+
+        Ok(DeviceInfo {
+            led_count: data[OFFSET_LED_COUNT],
+            rgb_mode: data[OFFSET_RGB_MODE],
+            rgb_brightness: data[OFFSET_RGB_BRIGHTNESS],
+            colors: [
+                rgb_at(OFFSET_COLORS),
+                rgb_at(OFFSET_COLORS + 3),
+                rgb_at(OFFSET_COLORS + 6),
+            ],
+            rainbow: std::array::from_fn(|i| rgb_at(OFFSET_RAINBOW + i * 3)),
+            key_event_mode: data[OFFSET_KEY_EVENT_MODE],
+            key_color: rgb_at(OFFSET_KEY_COLOR),
+            fade_type: data[OFFSET_FADE_TYPE],
+            transition_delay: data[OFFSET_TRANSITION_DELAY],
+            full_led_mode: data[OFFSET_FULL_LED_MODE],
+            full_led_brightness: data[OFFSET_FULL_LED_BRIGHTNESS],
+            esc_to_tilde: option_on(BIT_ESC_TO_TILDE),
+            led_off_at_power_on: option_on(BIT_LED_OFF_DEFAULT),
+            fn2_lock_led: data[OFFSET_FN_LOCK] >> 4,
+            fn3_lock_led: data[OFFSET_FN_LOCK] & 0x0F,
+            version: (
+                data[OFFSET_VERSION],
+                data[OFFSET_VERSION + 1],
+                data[OFFSET_VERSION + 2],
+            ),
+            firmware: FirmwareKind::from_byte(data[OFFSET_FIRMWARE]),
+            lock_led_modes: [
+                data[OFFSET_LOCK_LED],
+                data[OFFSET_LOCK_LED + 1],
+                data[OFFSET_LOCK_LED + 2],
+            ],
+            numlock_layer: data[OFFSET_NUMLOCK_LAYER],
+            debounce: data[OFFSET_DEBOUNCE],
+        })
+    }
+
+    /// 퀵 매크로의 뒤 28바이트 영역을 쓰는 펌웨어인가. (1.5.0 이상)
+    pub fn has_quick_macro_extra(&self) -> bool {
+        self.version >= (1, 5, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 값이 서로 달라서 자리가 하나라도 밀리면 드러나는 예시 데이터.
+    fn sample() -> Vec<u8> {
+        let mut data = vec![0u8; 100];
+        data[0] = 53;
+        data[1] = 12; // LED 개수
+        data[2] = 1; // RGB 모드
+        data[3] = 80; // RGB 밝기
+        data[4..13].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9]); // 색 1~3 (g, r, b)
+        for i in 0..21 {
+            data[13 + i] = 100 + i as u8; // 무지개 7색
+        }
+        data[34] = 2; // 키 이벤트 모드
+        data[35..38].copy_from_slice(&[30, 31, 32]); // 키 색
+        data[38] = 4; // 페이드 종류
+        data[39] = 120; // 전환 지연
+        data[40] = 2; // 풀 LED 모드
+        data[41] = 255; // 풀 LED 밝기
+        data[42] = 0b1101_0111; // 비트 3 = 0 (esc to ~ 켜짐), 비트 5 = 0 (전원 켤 때 LED 끔)
+        data[43] = 0x1F; // FN2 = 1, FN3 = 15
+        data[44..47].copy_from_slice(&[1, 5, 2]); // 버전
+        data[47] = 2; // GB split
+        data[48..51].copy_from_slice(&[0, 4, 6]); // 잠금 LED
+        data[51] = 3; // NumLock 레이어
+        data[52] = 9; // 디바운스
+        data
+    }
+
+    #[test]
+    fn parses_every_field_at_its_offset() {
+        let info = DeviceInfo::parse(&sample()).unwrap();
+
+        assert_eq!(info.led_count, 12);
+        assert_eq!(info.rgb_mode, 1);
+        assert_eq!(info.rgb_brightness, 80);
+        assert_eq!(info.colors[0], Rgb { g: 1, r: 2, b: 3 });
+        assert_eq!(info.colors[2], Rgb { g: 7, r: 8, b: 9 });
+        assert_eq!(info.rainbow[0], Rgb { g: 100, r: 101, b: 102 });
+        assert_eq!(info.rainbow[6], Rgb { g: 118, r: 119, b: 120 });
+        assert_eq!(info.key_event_mode, 2);
+        assert_eq!(info.key_color, Rgb { g: 30, r: 31, b: 32 });
+        assert_eq!(info.fade_type, 4);
+        assert_eq!(info.transition_delay, 120);
+        assert_eq!(info.full_led_mode, 2);
+        assert_eq!(info.full_led_brightness, 255);
+        assert!(info.esc_to_tilde);
+        assert!(info.led_off_at_power_on);
+        assert_eq!(info.fn2_lock_led, 1);
+        assert_eq!(info.fn3_lock_led, 15);
+        assert_eq!(info.version, (1, 5, 2));
+        assert_eq!(info.firmware, FirmwareKind::GbSplit);
+        assert_eq!(info.lock_led_modes, [0, 4, 6]);
+        assert_eq!(info.numlock_layer, 3);
+        assert_eq!(info.debounce, 9);
+    }
+
+    #[test]
+    fn option_bits_are_on_when_zero() {
+        let mut data = sample();
+        data[42] = 0xFF;
+        let info = DeviceInfo::parse(&data).unwrap();
+
+        assert!(!info.esc_to_tilde);
+        assert!(!info.led_off_at_power_on);
+    }
+
+    #[test]
+    fn rejects_short_data() {
+        assert_eq!(
+            DeviceInfo::parse(&sample()[..52]),
+            Err(ParseError::TooShort { actual: 52 })
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_size_byte() {
+        let mut data = sample();
+        data[0] = 38; // 펌웨어 1.1 이전의 구조체 크기
+        assert_eq!(
+            DeviceInfo::parse(&data),
+            Err(ParseError::UnexpectedSize { reported: 38 })
+        );
+    }
+
+    #[test]
+    fn quick_macro_extra_starts_at_1_5_0() {
+        let mut data = sample();
+        data[44..47].copy_from_slice(&[1, 4, 9]);
+        assert!(!DeviceInfo::parse(&data).unwrap().has_quick_macro_extra());
+
+        data[44..47].copy_from_slice(&[1, 5, 0]);
+        assert!(DeviceInfo::parse(&data).unwrap().has_quick_macro_extra());
+    }
+
+    #[test]
+    fn firmware_rows() {
+        assert_eq!(FirmwareKind::GbSplit.rows(), Some(15));
+        assert_eq!(FirmwareKind::Gb4u.rows(), Some(17));
+        assert_eq!(FirmwareKind::Gb4uAikon.rows(), Some(18));
+        assert_eq!(FirmwareKind::Unknown(9).rows(), None);
+    }
+}
