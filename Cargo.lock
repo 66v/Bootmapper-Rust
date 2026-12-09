@@ -18,6 +18,7 @@ version = "0.1.0"
 name = "bm-hid"
 version = "0.1.0"
 dependencies = [
+ "bm-core",
  "windows-sys",
 ]
 

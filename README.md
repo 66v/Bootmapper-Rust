@@ -7,7 +7,7 @@ ps2avrGB 키보드 펌웨어([ps2avrU](https://github.com/showjean/ps2avrU))용 
 
 | 크레이트 | 역할 |
 |---|---|
-| `crates/bm-core` | 펌웨어와 주고받는 값의 뜻과 형식. 장치에 접근하지 않아 키보드 없이 시험할 수 있습니다. |
+| `crates/bm-core` | 펌웨어와 주고받는 값의 뜻과 형식, 기판별 크기와 주소, Intel HEX, 읽기 동작. 장치에 접근하지 않아 키보드 없이 시험할 수 있습니다. |
 | `crates/bm-hid` | HID Feature 리포트 통신. 지금은 Windows만 지원합니다. |
 | `crates/bm-cli` | 명령줄 도구 `bm`. |
 
@@ -22,10 +22,25 @@ cargo run -p bm-cli -- list
 cargo run -p bm-cli -- info
 ```
 
-- `bm list`: 연결된 키보드의 HID 컬렉션을 보여 줍니다.
-- `bm info`: 펌웨어 버전과 설정 정보를 읽어 보여 줍니다.
+| 명령 | 하는 일 |
+|---|---|
+| `bm list` | 연결된 키보드와 펌웨어 버전을 번호와 함께 보여 줍니다. |
+| `bm info` | 펌웨어 버전과 설정 정보를 보여 줍니다. |
+| `bm read keymap` | 키맵 4개 레이어를 보여 줍니다. |
+| `bm read macro` | 커스텀 매크로 12칸을 보여 줍니다. |
+| `bm read qmacro` | 퀵 매크로 12칸을 보여 줍니다. |
+| `bm read dualaction` | 듀얼 액션 표를 보여 줍니다. |
+| `bm compare keymap 파일.hex` | 키보드의 값과 저장해 둔 파일을 비교합니다. `macro`, `dualaction`도 같은 방식입니다. |
+| `bm compare qmacro 파일.json` | 퀵 매크로를 저장해 둔 파일과 비교합니다. |
 
-두 명령 모두 읽기만 하고 키보드의 설정을 바꾸지 않습니다.
+모든 명령은 읽기만 하고 키보드의 설정을 바꾸지 않습니다.
+
+키보드가 여러 대 연결돼 있으면 `bm list`가 보여 주는 번호를 `-d`로 고릅니다. 번호 없이 실행하면 어느 키보드도 열지 않습니다.
+
+```
+bm list
+bm -d 1 read keymap
+```
 
 ## 통신할 때 지켜야 하는 것
 
