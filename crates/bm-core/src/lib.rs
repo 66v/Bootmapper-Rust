@@ -7,8 +7,11 @@
 pub mod device_info;
 pub mod intel_hex;
 pub mod keyboard;
+pub mod keys;
 pub mod layout;
+pub mod macros;
 pub mod protocol;
+pub mod savefile;
 pub mod transport;
 
 pub use device_info::{DeviceInfo, FirmwareKind, ParseError, Rgb};
