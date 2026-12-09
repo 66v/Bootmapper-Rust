@@ -1,0 +1,9 @@
+//! ps2avrGB 펌웨어와 주고받는 값의 뜻과 형식을 다룬다.
+//!
+//! 이 크레이트는 장치에 접근하지 않는다. 바이트 배열을 해석하고 만드는 일만 하므로
+//! 키보드 없이 시험할 수 있다. 실제 통신은 `bm-hid` 가 맡는다.
+
+pub mod device_info;
+pub mod protocol;
+
+pub use device_info::{DeviceInfo, FirmwareKind, ParseError, Rgb};

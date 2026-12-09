@@ -1,0 +1,8 @@
+[package]
+name = "bm-core"
+description = "ps2avrGB protocol constants and data formats. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
