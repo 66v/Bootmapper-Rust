@@ -35,6 +35,7 @@ copy /y "%ROOT%target\release\bootmapper.exe" "%OUT%\" >nul || exit /b 1
 copy /y "%ROOT%target\release\bm.exe" "%OUT%\" >nul || exit /b 1
 copy /y "%ROOT%README.md" "%OUT%\" >nul || exit /b 1
 copy /y "%ROOT%CHANGELOG.md" "%OUT%\" >nul || exit /b 1
+copy /y "%ROOT%LICENSE" "%OUT%\" >nul || exit /b 1
 
 rem tar.exe ships with Windows 10 1803 and later; -a picks zip from the extension.
 rem Call it by full path: GNU tar from Git for Windows may come first on PATH,
