@@ -33,13 +33,8 @@ const SLOT_LIST_WIDTH: f32 = 250.0;
 /// 오른쪽 키 목록의 너비.
 const PICKER_WIDTH: f32 = 330.0;
 
-/// 목록에서 고른 키를 어떤 동작으로 넣을지.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InsertAs {
-    Tap,
-    Press,
-    Release,
-}
+/// 줄의 동작 칸 너비. 눌렀다 뗌은 글자가 없어도 이 너비만큼 누를 자리가 있다.
+const ACTION_CELL_WIDTH: f32 = 44.0;
 
 pub struct MacroTab {
     kind: MacroKind,
@@ -55,7 +50,6 @@ pub struct MacroTab {
     row_error: Option<String>,
     /// 고른 줄. 새 동작은 이 줄 바로 뒤에 들어간다.
     selected_row: Option<usize>,
-    insert_as: InsertAs,
     text: String,
     filter: String,
     confirming: bool,
@@ -82,6 +76,15 @@ fn action_kind(action: &Action) -> &'static str {
     }
 }
 
+/// 동작 칸을 눌렀을 때 바뀌는 다음 동작. 눌렀다 뗌 → 누름 → 뗌 → 눌렀다 뗌. 키와 쉬는 시간은 그대로다.
+fn next_action(action: Action) -> Action {
+    match action {
+        Action::Tap { key, delay } => Action::Press { key, delay },
+        Action::Press { key, delay } => Action::Release { key, delay },
+        Action::Release { key, delay } => Action::Tap { key, delay },
+    }
+}
+
 impl MacroTab {
     pub fn new(kind: MacroKind) -> Self {
         MacroTab {
@@ -92,7 +95,6 @@ impl MacroTab {
             rows: Vec::new(),
             row_error: None,
             selected_row: None,
-            insert_as: InsertAs::Tap,
             text: String::new(),
             filter: String::new(),
             confirming: false,
@@ -211,16 +213,21 @@ impl MacroTab {
         self.selected.is_some_and(|slot| self.new_format_slot(slot).is_some())
     }
 
+    /// 목록에서 고른 키를 눌렀다 떼는 줄로 넣는다. 누름이나 뗌은 줄의 동작 칸을 눌러 바꾼다.
     fn insert_key(&mut self, key: u8) {
         if self.selected_is_read_only() {
             return;
         }
-        let action = match self.insert_as {
-            InsertAs::Tap => Action::Tap { key, delay: 0 },
-            InsertAs::Press => Action::Press { key, delay: 0 },
-            InsertAs::Release => Action::Release { key, delay: 0 },
+        self.insert(vec![Action::Tap { key, delay: 0 }]);
+    }
+
+    /// 그 줄의 동작을 다음 것으로 바꾼다. (`next_action`)
+    fn cycle_action(&mut self, row: usize) {
+        let Some(action) = self.rows.get_mut(row) else {
+            return;
         };
-        self.insert(vec![action]);
+        *action = next_action(*action);
+        self.commit();
     }
 
     /// 글자들을 키 입력으로 바꿔 넣는다. 바꿀 수 없는 글자가 있으면 이유를 돌려준다.
@@ -414,12 +421,6 @@ impl MacroTab {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(PICKER_WIDTH);
-                ui.horizontal(|ui| {
-                    ui.label("넣을 동작");
-                    ui.selectable_value(&mut self.insert_as, InsertAs::Tap, "눌렀다 뗌");
-                    ui.selectable_value(&mut self.insert_as, InsertAs::Press, "누름");
-                    ui.selectable_value(&mut self.insert_as, InsertAs::Release, "뗌");
-                });
                 let enabled = self.selected.is_some() && !self.selected_is_read_only();
                 if let Some(key) = picker::show(ui, &mut self.filter, enabled, keys::is_macro_key, None) {
                     self.insert_key(key);
@@ -616,10 +617,13 @@ impl MacroTab {
 
         let with_delay = self.kind == MacroKind::Custom;
         let mut clicked_row = None;
+        let mut cycled_row = None;
         let mut delay_changed = false;
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if self.rows.is_empty() {
                 ui.weak("비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.");
+            } else {
+                ui.weak("키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.");
             }
             egui::Grid::new("macro-rows-grid").num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
                 if with_delay && !self.rows.is_empty() {
@@ -635,7 +639,14 @@ impl MacroTab {
                     if ui.selectable_label(is_selected, keys::label(action_key(action))).clicked() {
                         clicked_row = Some(index);
                     }
-                    ui.label(action_kind(action));
+                    // 눌렀다 뗌은 글자 없이 비워 두지만, 같은 자리를 눌러 바꿀 수 있다.
+                    // 테두리는 마우스를 올렸을 때만 보인다.
+                    let kind = egui::Button::new(action_kind(action))
+                        .frame_when_inactive(false)
+                        .min_size(egui::vec2(ACTION_CELL_WIDTH, 0.0));
+                    if ui.add(kind).on_hover_text("누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다").clicked() {
+                        cycled_row = Some(index);
+                    }
                     if with_delay {
                         ui.horizontal(|ui| {
                             let delay = action_delay(action);
@@ -655,6 +666,9 @@ impl MacroTab {
         if let Some(row) = clicked_row {
             // 고른 줄을 다시 누르면 고르기를 푼다. 그러면 새 동작이 맨 뒤에 들어간다.
             self.selected_row = if self.selected_row == Some(row) { None } else { Some(row) };
+        }
+        if let Some(row) = cycled_row {
+            self.cycle_action(row);
         }
         if delay_changed {
             self.commit();
@@ -754,21 +768,48 @@ mod tests {
     fn a_key_left_held_is_not_written_and_blocks_leaving_the_slot() {
         let mut tab = tab(MacroKind::Custom);
         tab.select(0);
-        tab.insert_as = InsertAs::Press;
-
         tab.insert_key(keys::LSHIFT);
+        assert!(tab.row_error.is_none());
+        let last_valid = tab.slot_bytes(0).to_vec();
+
+        // 동작 칸을 한 번 누르면 누름이 된다. 뗌이 없어 반영하지 않고, 바이트는 마지막으로 맞았던 그대로다.
+        tab.cycle_action(0);
 
         assert!(tab.row_error.is_some());
-        assert!(tab.slot_bytes(0).iter().all(|&byte| byte == 0));
+        assert_eq!(tab.slot_bytes(0), last_valid);
         assert!(!tab.select(1));
         assert!(tab.has_edits());
 
-        // 뗌을 넣으면 형식이 맞아 반영된다.
-        tab.insert_as = InsertAs::Release;
+        // 뗌 줄을 더하면 형식이 맞아 반영된다.
         tab.insert_key(keys::LSHIFT);
+        tab.cycle_action(1);
+        tab.cycle_action(1);
+        assert_eq!(labels(&tab).len(), 2);
         assert!(tab.row_error.is_none());
         assert_ne!(tab.slot_bytes(0)[0], 0);
         assert!(tab.select(1));
+    }
+
+    #[test]
+    fn the_action_cell_cycles_and_keeps_key_and_delay() {
+        let tap = Action::Tap { key: 4, delay: 3 };
+
+        let press = next_action(tap);
+        let release = next_action(press);
+
+        assert_eq!(press, Action::Press { key: 4, delay: 3 });
+        assert_eq!(release, Action::Release { key: 4, delay: 3 });
+        assert_eq!(next_action(release), tap);
+    }
+
+    #[test]
+    fn picked_keys_always_go_in_as_taps() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+
+        tab.insert_key(keys::LSHIFT);
+
+        assert_eq!(tab.rows, [Action::Tap { key: keys::LSHIFT, delay: 0 }]);
     }
 
     #[test]

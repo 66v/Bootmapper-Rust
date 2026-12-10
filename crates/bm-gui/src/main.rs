@@ -23,7 +23,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Bootmapper")
-            .with_inner_size([1180.0, 820.0])
+            .with_inner_size(screenshot::window_size().unwrap_or([1180.0, 820.0]))
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
