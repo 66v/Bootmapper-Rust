@@ -13,6 +13,7 @@ pub mod layout;
 pub mod macros;
 pub mod options;
 pub mod protocol;
+pub mod quick;
 pub mod savefile;
 pub mod transport;
 

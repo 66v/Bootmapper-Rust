@@ -261,6 +261,22 @@ fn quick_macro_wrong_length_sends_nothing() {
 }
 
 #[test]
+fn new_format_needs_firmware_1_6_0() {
+    let mut data = vec![0u8; QUICK_MACRO_COUNT * QUICK_MACRO_SIZE];
+    data[QUICK_MACRO_SIZE * 3] = crate::quick::HEAD_START;
+    data[QUICK_MACRO_SIZE * 3 + 1] = 4;
+
+    let old = SimKeyboard::new().with_version(1, 5, 2);
+    let result = Keyboard::new(&old).write_quick_macros(&data);
+    assert!(matches!(result, Err(WriteError::NewFormatNotSupported { version: (1, 5, 2) })));
+    assert!(old.writes().is_empty());
+
+    let new = SimKeyboard::new().with_version(1, 6, 0);
+    Keyboard::new(&new).write_quick_macros(&data).unwrap();
+    assert_eq!(new.quick_macros(), data);
+}
+
+#[test]
 fn old_firmware_is_refused_before_any_write() {
     let sim = SimKeyboard::new().with_version(1, 4, 9);
 

@@ -9,12 +9,17 @@
 //! 내용을 고쳤을 때만 그 칸을 새로 만든다. 새로 만든 칸은 펌웨어가 읽는 형식에 맞는지
 //! 먼저 보고(칸 크기를 넘지 않는지, 눌린 채 끝나는 키가 없는지), 맞지 않으면 바이트에
 //! 반영하지 않고 이유를 보여 준다.
+//!
+//! 퀵 매크로 가운데 펌웨어 1.6.0 이 키보드에서 녹화한 새 형식 칸(쉼, 칸 이어 쓰기)은 보기만 한다.
+//! 화면에서 고친 내용은 예전 형식으로 저장하므로, 고치면 쉼과 이어 쓰기가 사라지기 때문이다.
+//! 칸을 비우거나 되돌리는 것은 된다.
 
 use bm_core::keys;
 use bm_core::layout::{
     BoardLayout, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
 };
 use bm_core::macros::{self, Action, MacroKind, DELAY_MAX};
+use bm_core::quick::{self, Item, SlotFormat};
 use bm_core::savefile::{self, Region};
 use eframe::egui;
 
@@ -194,7 +199,22 @@ impl MacroTab {
         self.commit();
     }
 
+    /// 퀵 매크로의 새 형식 칸이면 푼 결과. 이런 칸은 보기만 한다.
+    fn new_format_slot(&self, slot: usize) -> Option<quick::Slot> {
+        if self.kind != MacroKind::Quick {
+            return None;
+        }
+        quick::decode_slot(self.slot_bytes(slot))
+    }
+
+    fn selected_is_read_only(&self) -> bool {
+        self.selected.is_some_and(|slot| self.new_format_slot(slot).is_some())
+    }
+
     fn insert_key(&mut self, key: u8) {
+        if self.selected_is_read_only() {
+            return;
+        }
         let action = match self.insert_as {
             InsertAs::Tap => Action::Tap { key, delay: 0 },
             InsertAs::Press => Action::Press { key, delay: 0 },
@@ -258,6 +278,22 @@ impl MacroTab {
             self.selected_row = None;
             let _ = self.insert_text(text);
             self.commit();
+        }
+    }
+
+    /// 개발용. 퀵 매크로 파일을 연 것처럼 넣고 칸 하나를 고른다. (`screenshot` 모듈 참고)
+    pub fn demo_load(&mut self, slot: usize, path: &str) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(file) = savefile::quick_macros_from_json(&text) else {
+            return;
+        };
+        let data: Vec<u8> = (0..QUICK_MACRO_COUNT).flat_map(|index| file.full_slot(index)).collect();
+        if data.len() == self.buffer.edited.len() && slot < self.slot_count() {
+            self.buffer.edited = data;
+            self.selected = Some(slot);
+            self.reload_rows();
         }
     }
 
@@ -384,7 +420,7 @@ impl MacroTab {
                     ui.selectable_value(&mut self.insert_as, InsertAs::Press, "누름");
                     ui.selectable_value(&mut self.insert_as, InsertAs::Release, "뗌");
                 });
-                let enabled = self.selected.is_some();
+                let enabled = self.selected.is_some() && !self.selected_is_read_only();
                 if let Some(key) = picker::show(ui, &mut self.filter, enabled, keys::is_macro_key, None) {
                     self.insert_key(key);
                 }
@@ -419,10 +455,22 @@ impl MacroTab {
         let mut picked = None;
         for slot in 0..self.slot_count() {
             let decoded = macros::decode(self.kind, self.slot_bytes(slot));
+            let new_format = self.new_format_slot(slot);
+            // 가운데 편집 화면과 같은 단위(줄)로 센다.
+            let rows = match &new_format {
+                Some(slot) => slot.items.len(),
+                None => macros::actions(&decoded.steps).len(),
+            };
+            let mark = match &new_format {
+                Some(slot) if slot.format == SlotFormat::Continuation && slot.continues => " ←→",
+                Some(slot) if slot.format == SlotFormat::Continuation => " ←",
+                Some(slot) if slot.continues => " →",
+                _ => "",
+            };
             let mut text = egui::RichText::new(format!(
-                "{:<10} {:>3}단계  {:>3}/{size}",
+                "{:<8} {:>3}줄 {:>3}/{size}{mark}",
                 self.slot_title(slot),
-                decoded.steps.len(),
+                rows,
                 decoded.used_bytes
             ))
             .monospace();
@@ -443,6 +491,71 @@ impl MacroTab {
         }
         ui.add_space(8.0);
         ui.weak("칸을 고르면 그 칸의 내용이 보입니다.");
+        if self.kind == MacroKind::Quick {
+            ui.weak("→ 다음 칸으로 이어짐");
+            ui.weak("← 앞 칸에서 이어 씀. 이 칸의 키로는 재생하지 않음");
+        }
+    }
+
+    /// 새 형식 퀵 매크로 칸을 보여 준다. 고칠 수는 없고 비우거나 되돌릴 수 있다.
+    fn read_only_view(&mut self, ui: &mut egui::Ui, slot: usize, decoded: &quick::Slot) {
+        ui.horizontal(|ui| {
+            ui.strong(self.slot_title(slot));
+            ui.label(format!("{}줄 · {}/{}바이트", decoded.items.len(), decoded.used_bytes, self.slot_size()));
+        });
+        ui.label("키보드에서 녹화한 새 형식입니다. 쉼과 칸 이어 쓰기가 들어 있어 화면에서는 고치지 않습니다.");
+        if decoded.format == SlotFormat::Continuation {
+            ui.label(format!(
+                "{}번 칸에서 넘쳐 이어 쓴 칸입니다. 이 칸의 키(Macro{})를 눌러도 재생하지 않습니다.",
+                slot,
+                slot + 1
+            ));
+        }
+        if decoded.continues {
+            ui.label(format!("{}번 칸으로 이어집니다.", slot + 2));
+        }
+        if let Some(byte) = decoded.unknown_byte {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("알 수 없는 바이트 {byte:#04X} 에서 재생이 멈춥니다."));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("칸 비우기").clicked() {
+                self.clear_slot();
+            }
+            if ui.button("이 칸 되돌리기").clicked() {
+                self.revert_slot();
+            }
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
+            if decoded.items.is_empty() {
+                ui.weak("비어 있습니다.");
+            }
+            egui::Grid::new("quick-items-grid").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+                for (index, item) in decoded.items.iter().enumerate() {
+                    ui.weak(format!("{}", index + 1));
+                    match *item {
+                        Item::Tap(key) => {
+                            ui.label(keys::label(key));
+                            ui.label("");
+                        }
+                        Item::Press(key) => {
+                            ui.label(keys::label(key));
+                            ui.label("누름");
+                        }
+                        Item::Release(key) => {
+                            ui.label(keys::label(key));
+                            ui.label("뗌");
+                        }
+                        Item::Wait(_) => {
+                            let ms = item.wait_ms().unwrap_or(0);
+                            ui.weak("쉼");
+                            ui.label(format!("{}.{}초", ms / 1000, ms % 1000 / 100));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     /// 고른 칸의 내용과 고치는 단추들.
@@ -451,6 +564,10 @@ impl MacroTab {
             ui.label("왼쪽에서 칸을 고르세요.");
             return;
         };
+        if let Some(decoded) = self.new_format_slot(slot) {
+            self.read_only_view(ui, slot, &decoded);
+            return;
+        }
         let size = self.slot_size();
         let used = self.rows.iter().map(|action| if matches!(action, Action::Tap { .. }) { 2 } else { 1 }).sum::<usize>()
             * self.kind.step_size();
@@ -692,6 +809,32 @@ mod tests {
         assert_eq!(tab.slot_bytes(0)[..5], [4, 0x80, 4, 15, 0]);
         tab.reload_rows();
         assert_eq!(labels(&tab), ["A +1.5s"]);
+    }
+
+    #[test]
+    fn new_format_slots_are_read_only_but_can_be_cleared() {
+        let mut data = vec![0u8; QUICK_MACRO_SIZE * QUICK_MACRO_COUNT];
+        data[QUICK_MACRO_SIZE * 2..QUICK_MACRO_SIZE * 2 + 4].copy_from_slice(&[quick::HEAD_START, 4, 0xC1, 5]);
+        let mut tab = MacroTab::new(MacroKind::Quick);
+        tab.set_device(None, Some(data.clone()));
+        tab.select(2);
+
+        assert!(tab.selected_is_read_only());
+        tab.insert_key(6);
+        assert_eq!(tab.buffer.edited, data);
+
+        tab.clear_slot();
+        assert!(!tab.selected_is_read_only());
+        assert!(tab.slot_bytes(2).iter().all(|&byte| byte == 0));
+        assert_eq!(tab.buffer.changed_chunks(QUICK_MACRO_SIZE), [2]);
+    }
+
+    #[test]
+    fn custom_macros_are_never_read_only() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.buffer.edited[0] = quick::HEAD_START;
+        tab.select(0);
+        assert!(!tab.selected_is_read_only());
     }
 
     #[test]

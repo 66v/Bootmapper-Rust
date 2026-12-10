@@ -199,6 +199,10 @@ impl App {
                 self.dual.demo_edit(pair, compound, alone);
                 self.dual.upload_job(&path)
             }
+            Demo::QuickFile { slot, path: file } => {
+                self.quick_macros.demo_load(slot, &file);
+                return;
+            }
             Demo::Macro { slot, text } => {
                 let tab = if self.tab == Tab::QuickMacro { &mut self.quick_macros } else { &mut self.custom_macros };
                 tab.demo_text(slot, &text);

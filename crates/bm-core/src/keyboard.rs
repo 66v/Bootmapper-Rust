@@ -83,6 +83,8 @@ pub enum WriteError<E> {
     WrongLength { expected: usize, found: usize },
     /// 퀵 매크로를 76바이트로 쓰지 않는 예전 펌웨어다. 아무것도 보내지 않았다.
     FirmwareTooOld { version: (u8, u8, u8) },
+    /// 새 형식(1.6.0)의 퀵 매크로를 그 형식을 모르는 펌웨어에 올리려 했다. 아무것도 보내지 않았다.
+    NewFormatNotSupported { version: (u8, u8, u8) },
     /// 옵션을 보냈지만 다시 읽은 설정 정보에 그 값이 없다.
     NotApplied,
     /// 무지개 색을 보냈지만 다시 읽은 색이 다르다.
@@ -103,6 +105,10 @@ impl<E: fmt::Display> fmt::Display for WriteError<E> {
             WriteError::FirmwareTooOld { version: (major, minor, patch) } => write!(
                 f,
                 "펌웨어 {major}.{minor}.{patch} 에는 퀵 매크로를 올릴 수 없습니다. 1.5.0 이상에서만 확인했습니다"
+            ),
+            WriteError::NewFormatNotSupported { version: (major, minor, patch) } => write!(
+                f,
+                "쉼이나 칸 이어 쓰기가 든 퀵 매크로는 펌웨어 1.6.0 이상에만 올릴 수 있습니다. 이 키보드는 {major}.{minor}.{patch} 입니다"
             ),
             WriteError::NotApplied => {
                 write!(f, "값을 보냈지만 키보드에서 다시 읽은 설정에 반영돼 있지 않습니다")
@@ -279,6 +285,10 @@ impl<T: FeatureTransport> Keyboard<T> {
         let info = self.read_info().map_err(WriteError::Read)?;
         if !info.has_quick_macro_extra() {
             return Err(WriteError::FirmwareTooOld { version: info.version });
+        }
+        // 예전 펌웨어는 머리표와 쉼을 키로 보고 재생한다.
+        if crate::quick::uses_new_format(data) && !info.has_quick_macro_v2() {
+            return Err(WriteError::NewFormatNotSupported { version: info.version });
         }
 
         let mut base = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_BASE_SIZE);
