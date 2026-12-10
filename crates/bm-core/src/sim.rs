@@ -52,6 +52,8 @@ pub(crate) struct State {
     pub extra: Vec<u8>,
     pub log: Vec<Request>,
     pub entered_bootloader: bool,
+    /// 부트로더로 넘어갈 때 EEPROM 에 '머물라'는 표시를 썼는가.
+    pub stay_flag_written: bool,
     pub bootmapper_changed: bool,
     /// 영역 끝을 넘어서 버린 바이트 수.
     pub dropped: usize,
@@ -87,6 +89,7 @@ impl SimKeyboard {
                 extra: vec![0xFF; QUICK_MACRO_COUNT * QUICK_MACRO_EXTRA_SIZE],
                 log: Vec::new(),
                 entered_bootloader: false,
+                stay_flag_written: false,
                 bootmapper_changed: false,
                 dropped: 0,
                 unprepared_writes: 0,
@@ -298,6 +301,9 @@ impl FeatureTransport for &SimKeyboard {
                     let index = chunk.get(1).copied().unwrap_or(0);
                     if index == option_index::BOOTLOADER && chunk.len() == WRITE_CHUNK_SIZE {
                         state.entered_bootloader = true;
+                        if chunk[2] == crate::bootloader::ENTER_AND_STAY {
+                            state.stay_flag_written = true;
+                        }
                     } else if index == option_index::BOOTMAPPER {
                         state.bootmapper_changed = true;
                     } else if !self.ignore_writes {
@@ -322,6 +328,105 @@ impl FeatureTransport for &SimKeyboard {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// 시험용 가짜 부트로더. bootloadHID 의 처리 순서에, 이 키보드의 부트로더가 더한 명령을 얹었다.
+pub(crate) struct SimBootloader {
+    pub state: RefCell<BootState>,
+    /// 장치 정보로 돌려줄 페이지 크기와 플래시 크기.
+    pub page_size: u16,
+    pub flash_size: u32,
+}
+
+pub(crate) struct BootState {
+    pub flash: Vec<u8>,
+    pub log: Vec<Request>,
+    /// 지운 페이지의 시작 주소. 쓴 순서대로다.
+    pub erased_pages: Vec<u32>,
+    /// 펌웨어로 돌아가라는 명령을 받았을 때의 리포트.
+    pub left_with: Option<Vec<u8>>,
+    pub eeprom_cleared: bool,
+    pub led_count_cleared: bool,
+    pub eeprom_written: bool,
+}
+
+impl SimBootloader {
+    /// 플래시 전체를 `fill` 로 채운 ATmega32A 부트로더를 만든다.
+    pub fn new(fill: u8) -> Self {
+        SimBootloader {
+            state: RefCell::new(BootState {
+                flash: vec![fill; crate::bootloader::FLASH_SIZE as usize],
+                log: Vec::new(),
+                erased_pages: Vec::new(),
+                left_with: None,
+                eeprom_cleared: false,
+                led_count_cleared: false,
+                eeprom_written: false,
+            }),
+            page_size: crate::bootloader::PAGE_SIZE as u16,
+            flash_size: crate::bootloader::FLASH_SIZE,
+        }
+    }
+
+    pub fn flash(&self, start: u32, length: usize) -> Vec<u8> {
+        self.state.borrow().flash[start as usize..start as usize + length].to_vec()
+    }
+
+    pub fn writes(&self) -> Vec<Vec<u8>> {
+        self.state
+            .borrow()
+            .log
+            .iter()
+            .filter_map(|request| match request {
+                Request::Set(data) => Some(data.clone()),
+                Request::Get { .. } => None,
+            })
+            .collect()
+    }
+}
+
+impl FeatureTransport for &SimBootloader {
+    type Error = Infallible;
+
+    fn get_feature(&self, report_id: u8, length: usize) -> Result<Vec<u8>, Infallible> {
+        self.state.borrow_mut().log.push(Request::Get { report_id, length });
+        // bootloadHID 는 어떤 읽기 요청에도 장치 정보 7바이트를 돌려준다.
+        let mut response = vec![0u8; length];
+        response[0] = 1;
+        response[1..3].copy_from_slice(&self.page_size.to_le_bytes());
+        response[3..7].copy_from_slice(&self.flash_size.to_le_bytes());
+        Ok(response)
+    }
+
+    fn set_feature(&self, data: &[u8]) -> Result<(), Infallible> {
+        let mut state = self.state.borrow_mut();
+        state.log.push(Request::Set(data.to_vec()));
+
+        if data[0] == crate::bootloader::REPORT_ID_PAGE {
+            // 주소는 아래 2바이트만 쓴다. (플래시가 64KB 이하인 칩)
+            let mut address = usize::from(u16::from_le_bytes([data[1], data[2]]));
+            let page_size = usize::from(self.page_size);
+            for &byte in &data[4..] {
+                if address % page_size == 0 {
+                    state.erased_pages.push(address as u32);
+                    let end = (address + page_size).min(state.flash.len());
+                    state.flash[address..end].fill(0xFF);
+                }
+                if address < state.flash.len() {
+                    state.flash[address] = byte;
+                }
+                address += 1;
+            }
+        } else {
+            match data.get(1).copied() {
+                Some(crate::bootloader::command::CLEAR_LED_COUNT) => state.led_count_cleared = true,
+                Some(crate::bootloader::command::CLEAR_EEPROM) => state.eeprom_cleared = true,
+                Some(crate::bootloader::command::WRITE_EEPROM) => state.eeprom_written = true,
+                _ => state.left_with = Some(data.to_vec()),
+            }
         }
         Ok(())
     }

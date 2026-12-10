@@ -3,14 +3,16 @@
 //! 요청 길이는 `protocol` 과 `layout` 의 상수에서만 가져온다. 길이 101(부트매퍼 모드
 //! 켜기/끄기)처럼 읽기 요청인데 상태를 바꾸는 값이 있어서, 길이를 직접 숫자로 적지 않는다.
 //!
-//! 이름이 `read_` 로 시작하는 함수는 읽기만 한다. 쓰는 함수는 셋이고, 모두 쓴 뒤에 다시
-//! 읽어서 값이 들어갔는지 확인한다.
+//! 이름이 `read_` 로 시작하는 함수는 읽기만 한다. 설정을 쓰는 함수는 셋이고, 모두 쓴 뒤에
+//! 다시 읽어서 값이 들어갔는지 확인한다.
 //!
 //! - `apply_setting`      : 옵션 하나. 8바이트 한 패킷이다.
 //! - `write_rainbow`      : 무지개 색 7개.
 //! - `write_quick_macros` : 퀵 매크로 12칸 전체.
 //!
-//! 키맵, 커스텀 매크로, 듀얼 액션은 플래시에 있어서 부트로더로만 쓸 수 있다. 여기에는 없다.
+//! 키맵, 커스텀 매크로, 듀얼 액션은 플래시에 있어서 부트로더로만 쓸 수 있다. 여기서는
+//! 키보드를 부트로더로 넘기는 것(`enter_bootloader`)까지만 하고, 쓰는 일은 `bootloader`
+//! 모듈이 한다. `restart` 는 설정을 바꾸지 않고 키보드를 재시작한다.
 
 use std::fmt;
 
@@ -20,14 +22,25 @@ use crate::layout::{
     QUICK_MACRO_BASE_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_EXTRA_SIZE, QUICK_MACRO_SIZE,
 };
 use crate::options::{Setting, SettingError};
+use crate::bootloader::ENTER_AND_STAY;
 use crate::protocol::{
     get_length, option_index, ready_length, BOOT_REPORT_HEADER_SIZE, BOOT_REPORT_SIZE,
-    REPORT_ID_BOOT, REPORT_ID_OPTION, WRITE_CHUNK_SIZE, WRITE_PADDING,
+    OPTION_PACKET_SIZE, REPORT_ID_BOOT, REPORT_ID_OPTION, WRITE_CHUNK_SIZE, WRITE_PADDING,
 };
 use crate::transport::FeatureTransport;
 
 /// 무지개 색의 개수.
 pub const RAINBOW_COLOR_COUNT: usize = 7;
+
+/// `Keyboard::restart` 가 보내는 8바이트.
+pub fn restart_packet() -> [u8; OPTION_PACKET_SIZE] {
+    [REPORT_ID_OPTION, option_index::BOOTLOADER, 0, 0, 0, 0, 0, 0]
+}
+
+/// `Keyboard::enter_bootloader` 가 보내는 8바이트.
+pub fn enter_bootloader_packet() -> [u8; OPTION_PACKET_SIZE] {
+    [REPORT_ID_OPTION, option_index::BOOTLOADER, ENTER_AND_STAY, 0, 0, 0, 0, 0]
+}
 
 /// 읽기에 실패한 이유.
 #[derive(Debug)]
@@ -196,6 +209,25 @@ impl<T: FeatureTransport> Keyboard<T> {
             return Err(WriteError::NotApplied);
         }
         Ok(info)
+    }
+
+    /// 키보드를 부트로더로 넘긴다. 이 요청 뒤에 키보드는 USB 에서 사라졌다가 부트로더로 다시 나타난다.
+    ///
+    /// 예전 클라이언트가 플래시에 쓰기 전에 보내던 것과 같은 8바이트다. 펌웨어는 EEPROM 1번
+    /// 바이트에 "부트로더에 머물라"는 표시를 쓰고 재시작한다. 표시는 부트로더가 관리한다.
+    ///
+    /// 키보드가 응답하기 전에 재시작하면 이 요청은 실패로 돌아온다. 호출하는 쪽은 결과와
+    /// 상관없이 부트로더가 나타나는지를 봐야 한다.
+    pub fn enter_bootloader(&self) -> Result<(), T::Error> {
+        self.transport.set_feature(&enter_bootloader_packet())
+    }
+
+    /// 키보드를 재시작한다. 부트로더에 머물지 않고 곧바로 펌웨어로 돌아온다.
+    ///
+    /// 부트로더로 넘길 때와 같은 명령인데 "머물라"는 표시를 쓰지 않는다. 예전 도구 `gbmgr` 의
+    /// `-reset` 과 같다. 요청이 실패로 돌아올 수 있는 것도 같다.
+    pub fn restart(&self) -> Result<(), T::Error> {
+        self.transport.set_feature(&restart_packet())
     }
 
     /// 무지개 색 7개를 바꾸고, 설정 정보를 다시 읽어 확인한다.

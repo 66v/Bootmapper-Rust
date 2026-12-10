@@ -59,6 +59,13 @@ impl BoardLayout {
         self.layer_size() * LAYERS
     }
 
+    /// 설정이 저장되는 플래시 영역의 시작. 이 아래는 펌웨어 코드다.
+    ///
+    /// 듀얼 액션, 키맵, 커스텀 매크로 순으로 놓여 있고 부트로더 바로 앞에서 끝난다.
+    pub fn data_area_start(&self) -> u32 {
+        self.dual_action_address.min(self.keymap_address).min(self.custom_macro_address)
+    }
+
     /// 키맵 레이어를 읽을 때 쓰는 요청 길이.
     ///
     /// 펌웨어는 "레이어 크기 + 1" 을 1번 레이어의 명령 번호로 쓴다.

@@ -23,6 +23,8 @@ pub struct DeviceEntry {
     pub usage: u16,
     /// 디스크립터에 적힌 Feature 리포트의 최대 길이. 리포트 ID 1바이트를 포함한다.
     pub feature_report_len: u16,
+    /// 장치가 알려 주는 제품 이름. 읽지 못하면 빈 문자열이다.
+    pub product: String,
 }
 
 /// 통신 중에 생긴 오류.
@@ -57,7 +59,7 @@ pub use bm_core::FeatureTransport;
 pub struct HidDevice {
     #[cfg(windows)]
     inner: windows::Handle,
-    /// 디스크립터에 적힌 Feature 리포트의 최대 길이. Windows 가 쓰기 버퍼에 요구하는 길이다.
+    /// 디스크립터에 적힌 Feature 리포트의 최대 길이. 이보다 긴 쓰기는 받지 않는다.
     #[cfg(windows)]
     feature_report_len: usize,
 }
@@ -129,7 +131,8 @@ impl FeatureTransport for HidDevice {
         }
         #[cfg(windows)]
         {
-            self.inner.set_feature(&windows_buffer(data, self.feature_report_len)?)
+            check_write_length(data, self.feature_report_len)?;
+            self.inner.set_feature(data)
         }
         #[cfg(not(windows))]
         {
@@ -138,22 +141,22 @@ impl FeatureTransport for HidDevice {
     }
 }
 
-/// Windows 의 `HidD_SetFeature` 에 넘길 버퍼를 만든다.
+/// 쓰기 데이터의 길이를 본다.
 ///
-/// Windows 는 이 컬렉션에서 가장 긴 Feature 리포트의 길이(이 키보드는 132)보다 짧은 버퍼를
-/// 받지 않는다. 그래서 8바이트짜리 옵션 쓰기도 132바이트 버퍼로 넘겨야 한다. 늘어난 자리를
-/// Windows 가 키보드로 실제로 내보내는지는 확인하지 못했다. 내보내더라도 문제가 없도록
-/// 펌웨어가 모르는 옵션 번호(`WRITE_PADDING`)로 채운다. 0 으로 채우면 부트로더 진입 명령이 된다.
+/// 데이터는 **받은 길이 그대로** OS 에 넘긴다. 뒤를 채우지 않는다. 예전 도구 `gbmgr` 도
+/// 옵션 쓰기는 8바이트, 부트로더 명령은 7바이트를 그대로 넘겼다.
 ///
-/// 더 긴 데이터는 Windows 가 말없이 잘라 보내므로 받지 않는다.
+/// 채우면 안 되는 이유가 둘 있다. 0 으로 채운 자리가 키보드까지 가면 펌웨어가 부트로더 진입
+/// 명령으로 읽는다. 부트로더는 둘째 바이트가 `0xFF` 나 `0xFE` 인 명령을 "LED 개수 지우기",
+/// "EEPROM 지우기"로 읽으므로 `0xFF` 로 채우는 것도 안전하지 않다.
+///
+/// 가장 긴 Feature 리포트보다 긴 데이터는 Windows 가 말없이 잘라 보내므로 받지 않는다.
 #[cfg(any(windows, test))]
-fn windows_buffer(data: &[u8], feature_report_len: usize) -> Result<Vec<u8>, HidError> {
+fn check_write_length(data: &[u8], feature_report_len: usize) -> Result<(), HidError> {
     if data.len() > feature_report_len {
         return Err(HidError::InvalidArgument("보낼 데이터가 Feature 리포트보다 깁니다"));
     }
-    let mut buffer = data.to_vec();
-    buffer.resize(feature_report_len, bm_core::protocol::WRITE_PADDING);
-    Ok(buffer)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -161,27 +164,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_write_is_padded_with_a_value_the_firmware_ignores() {
-        let buffer = windows_buffer(&[1, 0x89, 7, 0, 0, 0, 0, 0], 132).unwrap();
-
-        assert_eq!(buffer.len(), 132);
-        assert_eq!(buffer[..8], [1, 0x89, 7, 0, 0, 0, 0, 0]);
-        assert!(buffer[8..].iter().all(|&byte| byte == 0xFF));
-        // 8바이트씩 나눴을 때 둘째 바이트가 0 인 패킷이 뒤에 없어야 한다.
-        assert!(buffer.chunks(8).skip(1).all(|packet| packet[1] != 0));
-    }
-
-    #[test]
-    fn full_length_write_goes_out_unchanged() {
-        let data: Vec<u8> = (0..132).map(|value| value as u8).collect();
-
-        assert_eq!(windows_buffer(&data, 132).unwrap(), data);
+    fn writes_up_to_the_report_length_are_accepted() {
+        assert!(check_write_length(&[1, 0x89, 7, 0, 0, 0, 0, 0], 132).is_ok());
+        assert!(check_write_length(&[2; 132], 132).is_ok());
     }
 
     #[test]
     fn longer_write_is_refused() {
         assert!(matches!(
-            windows_buffer(&[2; 133], 132),
+            check_write_length(&[2; 133], 132),
             Err(HidError::InvalidArgument(_))
         ));
     }
