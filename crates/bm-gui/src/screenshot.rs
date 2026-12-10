@@ -9,6 +9,8 @@
 //! - `BM_GUI_DEMO_EDIT=레이어,칸,키번호` : 키맵의 그 칸을 고르고 값을 넣은 것처럼 만든다.
 //! - `BM_GUI_DEMO_DUAL=쌍,누르고 있을 때의 키번호,짧게 눌렀을 때의 키번호` : 듀얼 액션 한 쌍을 바꾼다.
 //! - `BM_GUI_DEMO_MACRO=칸,글자들` : 보고 있는 매크로 탭의 그 칸을 고르고 글자들로 채운다.
+//! - `BM_GUI_DEMO_QFILE=칸,파일` : 퀵 매크로 탭에 그 파일을 연 것처럼 넣고 그 칸을 고른다.
+//!   키보드의 내용 대신 만들어 둔 파일로 새 형식 칸을 볼 때 쓴다.
 //!
 //! 그리고 필요하면 아래를 더한다.
 //!
@@ -34,6 +36,7 @@ pub enum Demo {
     Keymap { layer: usize, cell: usize, key: u8 },
     Dual { pair: usize, compound: u8, alone: u8 },
     Macro { slot: usize, text: String },
+    QuickFile { slot: usize, path: String },
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +62,9 @@ fn demo_from_environment() -> Option<DemoPlan> {
     } else if let Ok(text) = std::env::var("BM_GUI_DEMO_DUAL") {
         let [pair, compound, alone] = three_numbers(&text)?;
         Demo::Dual { pair, compound: u8::try_from(compound).ok()?, alone: u8::try_from(alone).ok()? }
+    } else if let Ok(text) = std::env::var("BM_GUI_DEMO_QFILE") {
+        let (slot, path) = text.split_once(',')?;
+        Demo::QuickFile { slot: slot.trim().parse().ok()?, path: path.to_string() }
     } else if let Ok(text) = std::env::var("BM_GUI_DEMO_MACRO") {
         let (slot, text) = text.split_once(',')?;
         Demo::Macro { slot: slot.trim().parse().ok()?, text: text.to_string() }

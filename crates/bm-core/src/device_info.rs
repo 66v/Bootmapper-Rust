@@ -223,6 +223,11 @@ impl DeviceInfo {
         })
     }
 
+    /// 퀵 매크로의 새 형식(쉼, 칸 이어 쓰기)을 아는 펌웨어인가. (1.6.0 이상)
+    pub fn has_quick_macro_v2(&self) -> bool {
+        self.version >= crate::quick::FIRST_FIRMWARE
+    }
+
     /// 퀵 매크로의 뒤 28바이트 영역을 쓰는 펌웨어인가. (1.5.0 이상)
     pub fn has_quick_macro_extra(&self) -> bool {
         self.version >= (1, 5, 0)

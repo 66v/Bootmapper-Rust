@@ -8,6 +8,8 @@
 
 /// 왼쪽 Shift. 글자를 매크로로 바꿀 때 쓴다.
 pub const LSHIFT: u8 = 104;
+/// 펌웨어가 매크로에서 키로 다루는 번호의 상한(이 값은 빠진다). (`keymap.h` 의 `KEY_MAX`)
+pub const KEY_MAX: u8 = 189;
 
 /// 번호가 속한 묶음. 펌웨어가 번호 범위로 동작을 가르는 것과 같은 기준이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +32,7 @@ pub enum KeyKind {
     QuickMacro(u8),
     /// 214–237. 듀얼 액션 1–24번 키. 값은 0부터 센 번호.
     DualAction(u8),
-    /// 241–254. FN, LED 조절처럼 키보드 안에서만 쓰는 기능 키.
+    /// 240–254. FN, LED 조절처럼 키보드 안에서만 쓰는 기능 키. 240 은 퀵 매크로 쉼 키(펌웨어 1.6.0).
     Function,
     /// 이름이 정해지지 않은 번호.
     Unassigned,
@@ -82,7 +84,7 @@ const NAMES: &[(u8, &str)] = &[
     (226, "Dual Act13"), (227, "Dual Act14"), (228, "Dual Act15"), (229, "Dual Act16"),
     (230, "Dual Act17"), (231, "Dual Act18"), (232, "Dual Act19"), (233, "Dual Act20"),
     (234, "Dual Act21"), (235, "Dual Act22"), (236, "Dual Act23"), (237, "Dual Act24"),
-    (241, "RGB mode"), (242, "Qck Macro"), (243, "LOCK WIN"), (244, "LOCK KEY"),
+    (240, "Qck Delay"), (241, "RGB mode"), (242, "Qck Macro"), (243, "LOCK WIN"), (244, "LOCK KEY"),
     (245, "LED on/off"), (246, "FN3"), (247, "toggle FN3"), (248, "FN2"), (249, "LED BR DN"),
     (250, "LED BR UP"), (251, "Nor"), (252, "toggle FN2"), (253, "LED mode"), (254, "FN"),
 ];
@@ -142,7 +144,7 @@ pub fn kind(index: u8) -> KeyKind {
         189..=200 => KeyKind::CustomMacro(index - 189),
         201..=212 => KeyKind::QuickMacro(index - 201),
         214..=237 => KeyKind::DualAction(index - 214),
-        241..=254 => KeyKind::Function,
+        240..=254 => KeyKind::Function,
         _ => KeyKind::Unassigned,
     }
 }
@@ -241,6 +243,9 @@ mod tests {
         assert_eq!(kind(214), KeyKind::DualAction(0));
         assert_eq!(kind(237), KeyKind::DualAction(23));
         assert_eq!(kind(176), KeyKind::EscTilde);
+        assert_eq!(kind(240), KeyKind::Function);
+        assert_eq!(name(240), Some("Qck Delay"));
+        assert!(!is_macro_key(240));
         assert!(is_modifier(103) && is_modifier(110) && !is_modifier(102) && !is_modifier(111));
         assert!(is_macro_key(4) && is_macro_key(142) && !is_macro_key(189) && !is_macro_key(0));
     }

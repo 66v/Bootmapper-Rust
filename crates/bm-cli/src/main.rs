@@ -35,6 +35,7 @@ use bm_core::layout::{
 };
 use bm_core::macros::{self, MacroKind};
 use bm_core::options::{LockKey, Setting, FN_LOCK_LED_NONE};
+use bm_core::quick;
 use bm_core::savefile::{self, Region};
 use bm_core::keyboard::RAINBOW_COLOR_COUNT;
 use bm_core::{BoardLayout, Keyboard};
@@ -535,24 +536,54 @@ fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
     let (macro_kind, slot_size, title) = macro_shape(kind);
     for (index, slot) in data.chunks(slot_size).enumerate() {
         let decoded = macros::decode(macro_kind, slot);
+        // 펌웨어 1.6.0 에서 녹화한 새 형식 퀵 매크로.
+        let new_format = if kind == Kind::QuickMacro { quick::decode_slot(slot) } else { None };
         let mut line = format!(
             "{title}{:<2}: {:2}단계, {:3}/{slot_size}바이트",
             index + 1,
             decoded.steps.len(),
             decoded.used_bytes
         );
-        if !decoded.held_at_end.is_empty() {
+        // 다음 칸으로 이어지는 칸은 조합 키를 다음 칸에서 뗄 수 있다.
+        let continues = new_format.as_ref().is_some_and(|slot| slot.continues);
+        if !decoded.held_at_end.is_empty() && !continues {
             let held: Vec<String> = decoded.held_at_end.iter().map(|&key| keys::label(key)).collect();
             line.push_str(&format!(", 눌린 채 끝나는 키: {}", held.join(" ")));
         }
         if decoded.flag_mismatches > 0 {
             line.push_str(&format!(", 누름 표시가 순서와 다른 단계 {}개", decoded.flag_mismatches));
         }
+        if let Some(slot) = &new_format {
+            let waits: u32 = slot.items.iter().filter_map(quick::Item::wait_ms).sum();
+            if waits > 0 {
+                line.push_str(&format!(", 쉼 {}.{}초", waits / 1000, waits % 1000 / 100));
+            }
+            if slot.format == quick::SlotFormat::Continuation {
+                line.push_str(", 앞 칸에서 이어 쓴 칸(이 칸의 키로는 재생하지 않음)");
+            }
+            if slot.continues {
+                line.push_str(", 다음 칸으로 이어짐");
+            }
+            if let Some(byte) = slot.unknown_byte {
+                line.push_str(&format!(", 알 수 없는 바이트 {byte:#04X} 에서 멈춤"));
+            }
+        }
         println!("{line}");
-        if show_keys && !decoded.steps.is_empty() {
-            let actions: Vec<String> =
-                macros::actions(&decoded.steps).iter().map(ToString::to_string).collect();
-            println!("    {}", actions.join(", "));
+        if !show_keys {
+            continue;
+        }
+        match &new_format {
+            Some(slot) if !slot.items.is_empty() => {
+                let items: Vec<String> = slot.items.iter().map(ToString::to_string).collect();
+                println!("    {}", items.join(", "));
+            }
+            Some(_) => {}
+            None if !decoded.steps.is_empty() => {
+                let actions: Vec<String> =
+                    macros::actions(&decoded.steps).iter().map(ToString::to_string).collect();
+                println!("    {}", actions.join(", "));
+            }
+            None => {}
         }
     }
     if !show_keys {
