@@ -3,24 +3,77 @@
 //! 24쌍이 있다. 키맵에서 `Dual Act1`–`Dual Act24` 를 넣은 칸이 그 쌍을 쓴다. 두 값 가운데
 //! 하나라도 비어 있으면 펌웨어는 그 쌍을 쓰지 않는다.
 
-use bm_core::keys::{self, KeyKind};
+use bm_core::keys;
 use bm_core::layout::{BoardLayout, DUAL_ACTION_COUNT};
 use bm_core::savefile::{self, Region, DUAL_ACTION_FILE_SIZE};
 use eframe::egui;
 
 use crate::buffer::Edited;
 use crate::common::{self, Notes, FLASH_WARNING};
+use crate::picker;
 use crate::worker::{Job, Loaded};
 
-/// 누르고 있을 때의 동작으로 고를 수 있는 키. 예전 클라이언트와 같은 목록이다.
-/// FN, FN2, FN3, 그리고 조합 키 여덟 개다.
-const COMPOUND_KEYS: [u8; 11] = [254, 248, 246, 103, 104, 105, 106, 107, 108, 109, 110];
+/// 오른쪽 키 목록의 너비. 키맵 탭과 같다.
+const PICKER_WIDTH: f32 = 330.0;
+/// 표의 키 칸 크기.
+const KEY_CELL_SIZE: egui::Vec2 = egui::vec2(150.0, 22.0);
+
+/// FN, FN2, FN3. 누르고 있을 때의 동작으로 쓰면 펌웨어가 레이어를 바꾼다.
+const FN_KEYS: [u8; 3] = [254, 248, 246];
+
+/// 쌍의 두 값 가운데 어느 쪽인지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// 누르고 있거나 다른 키와 함께 눌렀을 때. 쌍의 첫 바이트.
+    Hold,
+    /// 짧게 눌렀다 뗐을 때. 쌍의 둘째 바이트.
+    Tap,
+}
+
+impl Side {
+    fn offset(self) -> usize {
+        match self {
+            Side::Hold => 0,
+            Side::Tap => 1,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Side::Hold => "누르고 있으면",
+            Side::Tap => "짧게 누르면",
+        }
+    }
+}
+
+/// 누르고 있을 때의 동작으로 쓸 수 있는 키인가.
+///
+/// 펌웨어는 이 키를 보통 키를 누른 것처럼 보고서에 넣고 뗄 때 뺀다(`keyscan.c` 의
+/// `sendKeyCodeWhenChange`). 그래서 매크로로 보낼 수 있는 키(일반·조합·멀티미디어·확장 키)는
+/// 모두 된다. FN 계열은 펌웨어가 따로 찾아 레이어를 바꾼다(`keymatrix.c`). LED·잠금·매크로·
+/// 듀얼 액션 같은 기능 키는 그 기능을 거치지 않아 동작하지 않으므로 뺀다.
+///
+/// 예전 클라이언트는 FN 세 개와 조합 키 여덟 개만 골랐다. 펌웨어의 제약이 아니었다.
+fn is_hold_key(index: u8) -> bool {
+    keys::is_macro_key(index) || FN_KEYS.contains(&index)
+}
+
+/// 짧게 눌렀을 때의 동작으로 쓸 수 있는 키인가.
+///
+/// 펌웨어는 이 키를 매크로와 같은 길로 눌렀다 뗀다(`dualaction.c` 의 `applyDualActionUp`).
+/// 그래서 매크로로 보낼 수 있는 키가 모두 된다. 조합 키도 눌렀다 뗄 수 있다.
+fn is_tap_key(index: u8) -> bool {
+    keys::is_macro_key(index)
+}
 
 #[derive(Default)]
 pub struct DualTab {
     layout: Option<BoardLayout>,
     /// 듀얼 액션 영역 128바이트. 앞 48바이트가 24쌍이다.
     buffer: Edited,
+    /// 고른 칸. (쌍 번호, 어느 쪽)
+    selected: Option<(usize, Side)>,
+    filter: String,
     confirming: bool,
 }
 
@@ -37,24 +90,6 @@ fn key_text(value: u8) -> String {
     }
 }
 
-/// 짧게 눌렀을 때의 동작으로 고를 수 있는 키인가. 매크로로 보낼 수 있는 키에서 조합 키를 뺀 것이다.
-fn is_alone_key(index: u8) -> bool {
-    keys::is_macro_key(index) && keys::kind(index) != KeyKind::Modifier
-}
-
-/// 키 하나를 고르는 칸. 값이 바뀌었으면 참.
-fn key_choice(ui: &mut egui::Ui, id: (&str, usize), value: &mut u8, choices: impl Iterator<Item = u8>) -> bool {
-    let before = *value;
-    egui::ComboBox::from_id_salt(id).selected_text(key_text(*value)).width(170.0).show_ui(ui, |ui| {
-        if ui.selectable_label(is_empty(*value), "없음").clicked() {
-            *value = 0;
-        }
-        for index in choices {
-            ui.selectable_value(value, index, keys::label(index));
-        }
-    });
-    *value != before
-}
 
 impl DualTab {
     pub fn set_device(&mut self, layout: Option<BoardLayout>, table: Option<Vec<u8>>) {
@@ -76,6 +111,7 @@ impl DualTab {
         if pair < DUAL_ACTION_COUNT && self.buffer.edited.len() >= DUAL_ACTION_FILE_SIZE {
             self.buffer.edited[pair * 2] = compound;
             self.buffer.edited[pair * 2 + 1] = alone;
+            self.selected = Some((pair, Side::Hold));
         }
     }
 
@@ -85,6 +121,99 @@ impl DualTab {
         if range.end <= self.buffer.edited.len() && range.end <= self.buffer.device.len() {
             let on_keyboard = self.buffer.device[range.clone()].to_vec();
             self.buffer.edited[range].copy_from_slice(&on_keyboard);
+        }
+    }
+
+    /// 24쌍의 표. 키 칸을 누르면 고르고, 고른 칸을 다시 누르면 고르기를 푼다.
+    fn table(&mut self, ui: &mut egui::Ui) {
+        let changed_color = ui.visuals().warn_fg_color;
+        let changed_fill = changed_color.gamma_multiply(0.35);
+        let selected_stroke = egui::Stroke::new(2.5, ui.visuals().selection.stroke.color);
+        let mut clicked = None;
+        let mut reverted = None;
+        egui::ScrollArea::vertical().id_salt("dual-pairs").auto_shrink(false).show(ui, |ui| {
+            egui::Grid::new("dual-action").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                ui.label("");
+                ui.weak(Side::Hold.title());
+                ui.weak(Side::Tap.title());
+                ui.label("");
+                ui.end_row();
+
+                for pair in 0..DUAL_ACTION_COUNT {
+                    let at = pair * 2;
+                    let is_changed = self.buffer.edited[at..at + 2] != self.buffer.device[at..at + 2];
+                    let title = format!("Dual Act{}", pair + 1);
+                    if is_changed {
+                        ui.colored_label(changed_color, title);
+                    } else {
+                        ui.label(title);
+                    }
+
+                    for side in [Side::Hold, Side::Tap] {
+                        let value = self.buffer.edited[at + side.offset()];
+                        let is_selected = self.selected == Some((pair, side));
+                        let mut button = egui::Button::new(key_text(value)).truncate().selected(is_selected);
+                        if value != self.buffer.device[at + side.offset()] {
+                            button = button.fill(changed_fill);
+                        }
+                        if is_selected {
+                            button = button.stroke(selected_stroke);
+                        }
+                        let response = ui.add_sized(KEY_CELL_SIZE, button).on_hover_text(key_text(value));
+                        if response.clicked() {
+                            clicked = Some((pair, side));
+                        }
+                    }
+
+                    let (hold, tap) = (self.buffer.edited[at], self.buffer.edited[at + 1]);
+                    ui.horizontal(|ui| {
+                        match (is_empty(hold), is_empty(tap)) {
+                            (true, true) => ui.weak("비어 있음"),
+                            (false, false) => ui.label("씀"),
+                            _ => ui.colored_label(changed_color, "한쪽만 있어서 동작하지 않습니다"),
+                        };
+                        if is_changed && ui.small_button("이 쌍 되돌리기").clicked() {
+                            reverted = Some(pair);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(cell) = clicked {
+            self.selected = if self.selected == Some(cell) { None } else { Some(cell) };
+        }
+        if let Some(pair) = reverted {
+            self.revert_pair(pair);
+        }
+    }
+
+    /// 고른 칸에 넣을 키의 목록. 고른 쪽에 따라 쓸 수 있는 키만 보인다.
+    fn picker(&mut self, ui: &mut egui::Ui) {
+        let side = self.selected.map(|(_, side)| side);
+        match self.selected {
+            Some((pair, side)) => {
+                let value = self.buffer.edited[pair * 2 + side.offset()];
+                ui.label(format!("Dual Act{} · {} · 지금 값: {}", pair + 1, side.title(), key_text(value)));
+            }
+            None => {
+                ui.label("왼쪽 표에서 바꿀 칸을 고르세요.");
+            }
+        }
+        let allow = move |index: u8| match side {
+            Some(Side::Hold) => is_hold_key(index),
+            _ => is_tap_key(index),
+        };
+        let picked = picker::show(ui, &mut self.filter, self.selected.is_some(), allow, Some("없음 (칸 비우기)"));
+        if let (Some(key), Some(cell)) = (picked, self.selected) {
+            self.set_key(cell, key);
+        }
+    }
+
+    /// 칸 하나에 키를 넣는다. 0 은 비우기다.
+    fn set_key(&mut self, (pair, side): (usize, Side), key: u8) {
+        if let Some(value) = self.buffer.edited.get_mut(pair * 2 + side.offset()) {
+            *value = key;
         }
     }
 
@@ -159,47 +288,15 @@ impl DualTab {
         ui.label("키맵에서 Dual Act1–24 를 넣은 칸이 아래의 쌍을 씁니다. 0.5초 넘게 누르고 있거나 다른 키와 함께 누르면 왼쪽 동작, 짧게 눌렀다 떼면 오른쪽 동작입니다.");
         ui.add_space(6.0);
 
-        let changed_color = ui.visuals().warn_fg_color;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Grid::new("dual-action").num_columns(4).spacing([20.0, 6.0]).show(ui, |ui| {
-                ui.label("");
-                ui.weak("누르고 있으면");
-                ui.weak("짧게 누르면");
-                ui.label("");
-                ui.end_row();
-
-                for pair in 0..DUAL_ACTION_COUNT {
-                    let at = pair * 2;
-                    let is_changed = self.buffer.edited[at..at + 2] != self.buffer.device[at..at + 2];
-                    let title = format!("Dual Act{}", pair + 1);
-                    if is_changed {
-                        ui.colored_label(changed_color, title);
-                    } else {
-                        ui.label(title);
-                    }
-
-                    let mut compound = self.buffer.edited[at];
-                    if key_choice(ui, ("compound", pair), &mut compound, COMPOUND_KEYS.into_iter()) {
-                        self.buffer.edited[at] = compound;
-                    }
-                    let mut alone = self.buffer.edited[at + 1];
-                    let choices = keys::all().map(|(index, _)| index).filter(|&index| is_alone_key(index));
-                    if key_choice(ui, ("alone", pair), &mut alone, choices) {
-                        self.buffer.edited[at + 1] = alone;
-                    }
-
-                    ui.horizontal(|ui| {
-                        match (is_empty(compound), is_empty(alone)) {
-                            (true, true) => ui.weak("비어 있음"),
-                            (false, false) => ui.label("씀"),
-                            _ => ui.colored_label(changed_color, "한쪽만 있어서 동작하지 않습니다"),
-                        };
-                        if is_changed && ui.small_button("이 쌍 되돌리기").clicked() {
-                            self.revert_pair(pair);
-                        }
-                    });
-                    ui.end_row();
-                }
+        ui.horizontal_top(|ui| {
+            let table_width = (ui.available_width() - PICKER_WIDTH - 16.0).max(420.0);
+            ui.allocate_ui(egui::vec2(table_width, ui.available_height()), |ui| {
+                self.table(ui);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(PICKER_WIDTH);
+                self.picker(ui);
             });
         });
 
@@ -222,19 +319,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compound_choices_are_fn_keys_and_modifiers() {
-        let names: Vec<String> = COMPOUND_KEYS.iter().map(|&index| keys::label(index)).collect();
-
-        assert_eq!(names, ["FN", "FN2", "FN3", "LCtrl", "LShift", "LAlt", "LGui", "RCtrl", "RShift", "RAlt", "RGui"]);
+    fn hold_keys_are_every_sendable_key_and_the_fn_keys() {
+        for (index, name) in [(254, "FN"), (248, "FN2"), (246, "FN3")] {
+            assert_eq!(keys::name(index), Some(name));
+            assert!(is_hold_key(index), "{name}");
+        }
+        assert!(is_hold_key(103)); // LCtrl
+        assert!(is_hold_key(57)); // CapsLock
+        assert!(is_hold_key(142)); // Han/Eng
+        assert!(is_hold_key(4)); // A
+        // 기능 키는 펌웨어가 그 기능을 거치지 않아 쓰지 않는다.
+        assert!(!is_hold_key(201)); // Macro1
+        assert!(!is_hold_key(keys::QUICK_MACRO_RECORD));
+        assert!(!is_hold_key(keys::QUICK_MACRO_DELAY));
     }
 
     #[test]
-    fn alone_choices_leave_out_modifiers_and_special_keys() {
-        assert!(is_alone_key(57)); // CapsLock
-        assert!(is_alone_key(98)); // Pad 0
-        assert!(!is_alone_key(103)); // LCtrl
-        assert!(!is_alone_key(254)); // FN
-        assert!(!is_alone_key(201)); // 퀵 매크로 키
+    fn tap_keys_are_every_sendable_key() {
+        assert!(is_tap_key(57)); // CapsLock
+        assert!(is_tap_key(142)); // Han/Eng
+        assert!(is_tap_key(98)); // Pad 0
+        assert!(is_tap_key(106)); // LGui
+        assert!(!is_tap_key(254)); // FN
+        assert!(!is_tap_key(201)); // 퀵 매크로 키
+    }
+
+    #[test]
+    fn a_key_goes_into_the_chosen_side_only() {
+        let mut tab = DualTab::default();
+        tab.set_device(None, Some(vec![0xFF; 128]));
+
+        tab.set_key((2, Side::Hold), 142);
+        tab.set_key((2, Side::Tap), 57);
+
+        assert_eq!(tab.buffer.edited[4..6], [142, 57]);
+        assert_eq!(tab.buffer.changed_chunks(2), [2]);
     }
 
     #[test]
