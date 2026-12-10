@@ -28,7 +28,10 @@ pub enum Job {
     Load { path: String },
     ApplySetting { path: String, setting: Setting },
     WriteRainbow { path: String, colors: [Rgb; 7] },
-    UploadKeymap { path: String, keymap: Vec<u8> },
+    /// 플래시에 있는 설정(키맵, 커스텀 매크로, 듀얼 액션)을 부트로더를 거쳐 올린다.
+    UploadFlash { path: String, region: Region, data: Vec<u8> },
+    /// 퀵 매크로 12칸(칸마다 76바이트)을 올린다.
+    UploadQuickMacros { path: String, data: Vec<u8> },
     LeaveBootloader,
 }
 
@@ -43,7 +46,10 @@ impl Job {
             Job::Load { .. } => "설정 읽기",
             Job::ApplySetting { .. } => "옵션 바꾸기",
             Job::WriteRainbow { .. } => "무지개 색 바꾸기",
-            Job::UploadKeymap { .. } => "키맵 올리기",
+            Job::UploadFlash { region: Region::Keymap, .. } => "키맵 올리기",
+            Job::UploadFlash { region: Region::CustomMacro, .. } => "커스텀 매크로 올리기",
+            Job::UploadFlash { region: Region::DualAction, .. } => "듀얼 액션 올리기",
+            Job::UploadQuickMacros { .. } => "퀵 매크로 올리기",
             Job::LeaveBootloader => "펌웨어로 되돌리기",
         }
     }
@@ -57,19 +63,25 @@ pub struct DeviceRow {
 }
 
 /// 키보드 한 대에서 읽은 설정.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Loaded {
     pub path: String,
     pub info: DeviceInfo,
-    /// 이 프로그램이 모르는 펌웨어면 없다.
+    /// 이 프로그램이 모르는 펌웨어면 없다. 그때는 아래 세 가지도 없다.
     pub layout: Option<BoardLayout>,
     pub keymap: Option<Vec<u8>>,
+    /// 듀얼 액션 영역 128바이트.
+    pub dual_action: Option<Vec<u8>>,
+    /// 커스텀 매크로 12칸. 칸마다 168바이트다.
+    pub custom_macros: Option<Vec<u8>>,
+    /// 퀵 매크로 12칸. 칸마다 76바이트로 맞춘 것이다.
+    pub quick_macros: Vec<u8>,
 }
 
 /// 일하는 스레드가 화면에 알려 주는 것.
 pub enum Event {
     Devices { rows: Vec<DeviceRow>, bootloaders: usize },
-    Loaded(Loaded),
+    Loaded(Box<Loaded>),
     /// 옵션을 바꾼 뒤의 설정 정보.
     InfoChanged { path: String, info: DeviceInfo },
     Progress(String),
@@ -139,11 +151,16 @@ fn load(path: &str) -> OpResult<Loaded> {
     let keyboard = bm_ops::open_keyboard(&find(path)?)?;
     let info = keyboard.read_info()?;
     let layout = BoardLayout::for_firmware(info.firmware);
-    let keymap = match &layout {
-        Some(layout) => Some(keyboard.read_keymap(layout)?),
-        None => None,
+    let (keymap, dual_action, custom_macros) = match &layout {
+        Some(layout) => (
+            Some(bm_ops::read_flash_region(&keyboard, layout, Region::Keymap)?),
+            Some(bm_ops::read_flash_region(&keyboard, layout, Region::DualAction)?),
+            Some(bm_ops::read_flash_region(&keyboard, layout, Region::CustomMacro)?),
+        ),
+        None => (None, None, None),
     };
-    Ok(Loaded { path: path.to_string(), info, layout, keymap })
+    let (quick_macros, _) = bm_ops::read_quick_macros(&keyboard)?;
+    Ok(Loaded { path: path.to_string(), info, layout, keymap, dual_action, custom_macros, quick_macros })
 }
 
 /// 일 하나를 한다. 돌려주는 글은 화면 아래에 한 줄로 보인다.
@@ -166,7 +183,7 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
             Ok(format!("키보드 {count}대를 찾았습니다."))
         }
         Job::Load { path } => {
-            emit(Event::Loaded(load(&path)?));
+            emit(Event::Loaded(Box::new(load(&path)?)));
             Ok("설정을 읽었습니다.".into())
         }
         Job::ApplySetting { path, setting } => {
@@ -179,26 +196,31 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
             emit(Event::InfoChanged { path, info });
             Ok("무지개 색을 바꿨습니다. 키보드에서 다시 읽어 확인했습니다.".into())
         }
-        Job::UploadKeymap { path, keymap } => {
+        Job::UploadFlash { path, region, data } => {
             let entry = find(&path)?;
             let keyboard = bm_ops::open_keyboard(&entry)?;
             let layout = keyboard.read_layout()?;
-            let flash = FlashJob::prepare(&entry, &keyboard, layout, Region::Keymap, &keymap)?;
+            let flash = FlashJob::prepare(&entry, &keyboard, layout, region, &data)?;
             drop(keyboard);
             if flash.is_unchanged() {
-                return Ok("키보드의 키맵이 이미 같습니다. 쓰지 않았습니다.".into());
+                return Ok("키보드에 있는 내용과 이미 같습니다. 쓰지 않았습니다.".into());
             }
             let pages = flash.plan.changed.len();
             bm_ops::run_flash(&flash, false, &mut |step| {
                 emit(Event::Progress(describe_step(&step)));
             })?;
-            emit(Event::Loaded(load(&path)?));
-            Ok(format!("키맵을 올렸습니다. {pages}페이지를 쓰고, 키보드에서 다시 읽어 확인했습니다."))
+            emit(Event::Loaded(Box::new(load(&path)?)));
+            Ok(format!("올렸습니다. {pages}페이지를 쓰고, 키보드에서 다시 읽어 확인했습니다."))
+        }
+        Job::UploadQuickMacros { path, data } => {
+            bm_ops::open_keyboard(&find(&path)?)?.write_quick_macros(&data)?;
+            emit(Event::Loaded(Box::new(load(&path)?)));
+            Ok("올렸습니다. 키보드에서 다시 읽어 12칸이 같은지 확인했습니다.".into())
         }
         Job::LeaveBootloader => {
             emit(Event::Progress("키보드가 다시 켜지기를 기다립니다.".into()));
             bm_ops::leave_bootloader()?;
-            Ok("펌웨어로 돌아왔습니다. 새로 고침을 누르세요.".into())
+            Ok("펌웨어로 돌아왔습니다.".into())
         }
     }
 }

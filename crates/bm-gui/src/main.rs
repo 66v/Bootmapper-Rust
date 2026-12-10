@@ -6,9 +6,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod buffer;
+mod common;
+mod dual_tab;
 mod fonts;
 mod keymap_tab;
+mod macro_tab;
 mod options_tab;
+mod picker;
 mod screenshot;
 mod worker;
 

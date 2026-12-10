@@ -1,0 +1,708 @@
+//! 매크로 탭. 커스텀 매크로와 퀵 매크로가 같은 화면을 쓴다.
+//!
+//! 왼쪽에 12칸의 목록, 가운데에 고른 칸의 내용, 오른쪽에 넣을 키의 목록이 있다.
+//!
+//! 매크로에는 비밀번호처럼 남에게 보이면 안 되는 입력이 들어 있을 수 있다. 그래서 목록에는
+//! 단계 수와 바이트 수만 보이고, 내용은 칸을 골랐을 때 그 칸만 보인다.
+//!
+//! 고치지 않은 칸의 바이트는 건드리지 않는다. 칸을 고르기만 해서는 바이트가 바뀌지 않고,
+//! 내용을 고쳤을 때만 그 칸을 새로 만든다. 새로 만든 칸은 펌웨어가 읽는 형식에 맞는지
+//! 먼저 보고(칸 크기를 넘지 않는지, 눌린 채 끝나는 키가 없는지), 맞지 않으면 바이트에
+//! 반영하지 않고 이유를 보여 준다.
+
+use bm_core::keys;
+use bm_core::layout::{
+    BoardLayout, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
+};
+use bm_core::macros::{self, Action, MacroKind, DELAY_MAX};
+use bm_core::savefile::{self, Region};
+use eframe::egui;
+
+use crate::buffer::Edited;
+use crate::common::{self, Notes, FLASH_WARNING};
+use crate::picker;
+use crate::worker::{Job, Loaded};
+
+/// 왼쪽 칸 목록의 너비.
+const SLOT_LIST_WIDTH: f32 = 250.0;
+/// 오른쪽 키 목록의 너비.
+const PICKER_WIDTH: f32 = 330.0;
+
+/// 목록에서 고른 키를 어떤 동작으로 넣을지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsertAs {
+    Tap,
+    Press,
+    Release,
+}
+
+pub struct MacroTab {
+    kind: MacroKind,
+    /// 커스텀 매크로는 기판 정보가 있어야 파일을 읽고 쓸 수 있다.
+    layout: Option<BoardLayout>,
+    /// 12칸을 이어 붙인 바이트.
+    buffer: Edited,
+    /// 고른 칸(0부터).
+    selected: Option<usize>,
+    /// 고른 칸의 내용.
+    rows: Vec<Action>,
+    /// `rows` 를 바이트로 바꾸지 못한 이유. 있는 동안에는 `rows` 가 바이트에 반영되지 않은 상태다.
+    row_error: Option<String>,
+    /// 고른 줄. 새 동작은 이 줄 바로 뒤에 들어간다.
+    selected_row: Option<usize>,
+    insert_as: InsertAs,
+    text: String,
+    filter: String,
+    confirming: bool,
+}
+
+fn action_key(action: &Action) -> u8 {
+    match *action {
+        Action::Tap { key, .. } | Action::Press { key, .. } | Action::Release { key, .. } => key,
+    }
+}
+
+fn action_delay(action: &mut Action) -> &mut u8 {
+    match action {
+        Action::Tap { delay, .. } | Action::Press { delay, .. } | Action::Release { delay, .. } => delay,
+    }
+}
+
+/// 줄에 적을 동작의 종류. 눌렀다 떼는 보통의 경우는 적지 않는다. 적을 것이 줄어 눈에 잘 들어온다.
+fn action_kind(action: &Action) -> &'static str {
+    match action {
+        Action::Tap { .. } => "",
+        Action::Press { .. } => "누름",
+        Action::Release { .. } => "뗌",
+    }
+}
+
+impl MacroTab {
+    pub fn new(kind: MacroKind) -> Self {
+        MacroTab {
+            kind,
+            layout: None,
+            buffer: Edited::default(),
+            selected: None,
+            rows: Vec::new(),
+            row_error: None,
+            selected_row: None,
+            insert_as: InsertAs::Tap,
+            text: String::new(),
+            filter: String::new(),
+            confirming: false,
+        }
+    }
+
+    fn slot_size(&self) -> usize {
+        match self.kind {
+            MacroKind::Custom => CUSTOM_MACRO_SIZE,
+            MacroKind::Quick => QUICK_MACRO_SIZE,
+        }
+    }
+
+    fn slot_count(&self) -> usize {
+        match self.kind {
+            MacroKind::Custom => CUSTOM_MACRO_COUNT,
+            MacroKind::Quick => QUICK_MACRO_COUNT,
+        }
+    }
+
+    /// 키맵에서 이 칸을 부르는 키의 이름.
+    fn slot_title(&self, slot: usize) -> String {
+        match self.kind {
+            MacroKind::Custom => format!("CST Mac{}", slot + 1),
+            MacroKind::Quick => format!("Macro{}", slot + 1),
+        }
+    }
+
+    fn what(&self) -> &'static str {
+        match self.kind {
+            MacroKind::Custom => "커스텀 매크로",
+            MacroKind::Quick => "퀵 매크로",
+        }
+    }
+
+    fn slot_bytes(&self, slot: usize) -> &[u8] {
+        let size = self.slot_size();
+        &self.buffer.edited[slot * size..(slot + 1) * size]
+    }
+
+    pub fn set_device(&mut self, layout: Option<BoardLayout>, data: Option<Vec<u8>>) {
+        self.layout = layout;
+        self.buffer.set_device(data.unwrap_or_default());
+        if self.buffer.edited.len() != self.slot_size() * self.slot_count() {
+            self.selected = None;
+            self.rows.clear();
+            self.row_error = None;
+        } else if self.row_error.is_none() {
+            self.reload_rows();
+        }
+    }
+
+    pub fn has_edits(&self) -> bool {
+        self.buffer.has_edits() || self.row_error.is_some()
+    }
+
+    /// 고른 칸의 바이트를 풀어 `rows` 에 담는다.
+    fn reload_rows(&mut self) {
+        self.rows = match self.selected {
+            Some(slot) => macros::actions(&macros::decode(self.kind, self.slot_bytes(slot)).steps),
+            None => Vec::new(),
+        };
+        self.row_error = None;
+        self.selected_row = None;
+    }
+
+    /// 칸을 고른다. 지금 칸에 반영되지 않은 내용이 있으면 고르지 않고 거짓을 돌려준다.
+    fn select(&mut self, slot: usize) -> bool {
+        if self.row_error.is_some() && self.selected != Some(slot) {
+            return false;
+        }
+        if self.selected != Some(slot) {
+            self.selected = Some(slot);
+            self.reload_rows();
+        }
+        true
+    }
+
+    /// `rows` 를 바이트로 바꿔 고른 칸에 넣는다. 형식에 맞지 않으면 넣지 않고 이유를 남긴다.
+    fn commit(&mut self) {
+        let Some(slot) = self.selected else {
+            return;
+        };
+        let size = self.slot_size();
+        match macros::encode(self.kind, &macros::steps_from_actions(&self.rows), size) {
+            Ok(bytes) => {
+                self.buffer.edited[slot * size..(slot + 1) * size].copy_from_slice(&bytes);
+                self.row_error = None;
+            }
+            Err(error) => self.row_error = Some(error.to_string()),
+        }
+    }
+
+    /// 고른 줄 바로 뒤에, 고른 줄이 없으면 맨 뒤에 동작들을 넣는다.
+    fn insert(&mut self, actions: Vec<Action>) {
+        if actions.is_empty() {
+            return;
+        }
+        let at = self.selected_row.map_or(self.rows.len(), |row| row + 1).min(self.rows.len());
+        let count = actions.len();
+        self.rows.splice(at..at, actions);
+        // 방금 넣은 마지막 줄을 고른다. 이어서 넣는 키가 그 뒤에 차례로 붙는다.
+        self.selected_row = Some(at + count - 1);
+        self.commit();
+    }
+
+    fn insert_key(&mut self, key: u8) {
+        let action = match self.insert_as {
+            InsertAs::Tap => Action::Tap { key, delay: 0 },
+            InsertAs::Press => Action::Press { key, delay: 0 },
+            InsertAs::Release => Action::Release { key, delay: 0 },
+        };
+        self.insert(vec![action]);
+    }
+
+    /// 글자들을 키 입력으로 바꿔 넣는다. 바꿀 수 없는 글자가 있으면 이유를 돌려준다.
+    fn insert_text(&mut self, text: &str) -> Result<(), String> {
+        let steps = macros::steps_for_text(text).map_err(|error| error.to_string())?;
+        self.insert(macros::actions(&steps));
+        Ok(())
+    }
+
+    fn delete_selected_row(&mut self) {
+        let Some(row) = self.selected_row.filter(|&row| row < self.rows.len()) else {
+            return;
+        };
+        self.rows.remove(row);
+        self.selected_row = if self.rows.is_empty() { None } else { Some(row.min(self.rows.len() - 1)) };
+        self.commit();
+    }
+
+    /// 고른 줄을 위(`up` 이 참)나 아래로 한 칸 옮긴다.
+    fn move_selected_row(&mut self, up: bool) {
+        let Some(row) = self.selected_row else {
+            return;
+        };
+        let target = if up { row.checked_sub(1) } else { Some(row + 1).filter(|&next| next < self.rows.len()) };
+        if let Some(target) = target {
+            self.rows.swap(row, target);
+            self.selected_row = Some(target);
+            self.commit();
+        }
+    }
+
+    fn clear_slot(&mut self) {
+        self.rows.clear();
+        self.selected_row = None;
+        self.commit();
+    }
+
+    /// 고른 칸을 키보드에 있는 내용으로 되돌린다.
+    fn revert_slot(&mut self) {
+        let Some(slot) = self.selected else {
+            return;
+        };
+        let size = self.slot_size();
+        let range = slot * size..(slot + 1) * size;
+        let device = self.buffer.device[range.clone()].to_vec();
+        self.buffer.edited[range].copy_from_slice(&device);
+        self.reload_rows();
+    }
+
+    /// 개발용. 칸 하나를 고르고 글자들로 채운다. (`screenshot` 모듈 참고)
+    pub fn demo_text(&mut self, slot: usize, text: &str) {
+        if slot < self.slot_count() && self.buffer.edited.len() == self.slot_size() * self.slot_count() {
+            self.select(slot);
+            self.rows.clear();
+            self.selected_row = None;
+            let _ = self.insert_text(text);
+            self.commit();
+        }
+    }
+
+    pub fn upload_job(&self, path: &str) -> Job {
+        let data = self.buffer.edited.clone();
+        match self.kind {
+            MacroKind::Custom => {
+                Job::UploadFlash { path: path.to_string(), region: Region::CustomMacro, data }
+            }
+            MacroKind::Quick => Job::UploadQuickMacros { path: path.to_string(), data },
+        }
+    }
+
+    fn open_file(&mut self, notes: &mut Notes) {
+        let (filter_name, extension) = match self.kind {
+            MacroKind::Custom => ("커스텀 매크로 파일", "hex"),
+            MacroKind::Quick => ("퀵 매크로 파일", "json"),
+        };
+        let Some(path) = rfd::FileDialog::new().add_filter(filter_name, &[extension]).pick_file() else {
+            return;
+        };
+        let name = common::file_name(&path);
+        let parsed = std::fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|text| {
+            match (self.kind, self.layout) {
+                (MacroKind::Custom, Some(layout)) => {
+                    savefile::region_from_hex(&text, &layout, Region::CustomMacro)
+                }
+                (MacroKind::Custom, None) => return Err("이 펌웨어의 매크로 파일은 다루지 못합니다.".into()),
+                (MacroKind::Quick, _) => savefile::quick_macros_from_json(&text)
+                    .map(|file| (0..QUICK_MACRO_COUNT).flat_map(|slot| file.full_slot(slot)).collect()),
+            }
+            .map_err(|error| error.to_string())
+        });
+        match parsed {
+            Ok(data) if data.len() == self.buffer.edited.len() => {
+                self.buffer.edited = data;
+                self.reload_rows();
+                notes.push((format!("{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다."), false));
+            }
+            Ok(_) => notes.push((format!("{name} 의 크기가 이 키보드와 맞지 않습니다."), true)),
+            Err(error) => notes.push((format!("{name} 을(를) 열지 못했습니다: {error}"), true)),
+        }
+    }
+
+    fn save_file(&self, notes: &mut Notes) {
+        let (filter_name, extension, default_name) = match self.kind {
+            MacroKind::Custom => ("커스텀 매크로 파일", "hex", "macro.hex"),
+            MacroKind::Quick => ("퀵 매크로 파일", "json", "quick_macro.json"),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(filter_name, &[extension])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+        let name = common::file_name(&path);
+        let text = match (self.kind, self.layout) {
+            (MacroKind::Custom, Some(layout)) => {
+                savefile::region_to_hex(&layout, Region::CustomMacro, &self.buffer.edited)
+            }
+            (MacroKind::Custom, None) => {
+                notes.push(("이 펌웨어의 매크로 파일은 다루지 못합니다.".into(), true));
+                return;
+            }
+            (MacroKind::Quick, _) => savefile::quick_macros_to_json(&self.buffer.edited),
+        };
+        let written = text
+            .map_err(|error| error.to_string())
+            .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
+        match written {
+            Ok(()) => notes.push((format!("화면의 {} 을(를) {name} 에 저장했습니다.", self.what()), false)),
+            Err(error) => notes.push((format!("{name} 에 저장하지 못했습니다: {error}"), true)),
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, loaded: &Loaded, busy: bool, jobs: &mut Vec<Job>, notes: &mut Notes) {
+        if self.buffer.edited.len() != self.slot_size() * self.slot_count() {
+            ui.label(format!("이 펌웨어의 {} 은(는) 아직 다루지 못합니다.", self.what()));
+            return;
+        }
+        let changed = self.buffer.changed_chunks(self.slot_size());
+        let can_upload = !changed.is_empty() && self.row_error.is_none() && !busy;
+
+        ui.horizontal(|ui| {
+            if ui.button("파일 열기").clicked() {
+                self.open_file(notes);
+            }
+            if ui.button("파일로 저장").clicked() {
+                self.save_file(notes);
+            }
+            ui.separator();
+            let has_edits = !changed.is_empty() || self.row_error.is_some();
+            if ui.add_enabled(has_edits, egui::Button::new("고친 것 버리기")).clicked() {
+                self.buffer.discard();
+                self.reload_rows();
+            }
+            let upload = egui::Button::new(format!("키보드에 올리기 ({}칸)", changed.len()));
+            if ui.add_enabled(can_upload, upload).clicked() {
+                self.confirming = true;
+            }
+        });
+        ui.add_space(6.0);
+
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(SLOT_LIST_WIDTH);
+                self.slot_list(ui, &changed, notes);
+            });
+            ui.separator();
+            let editor_width = (ui.available_width() - PICKER_WIDTH - 16.0).max(260.0);
+            ui.allocate_ui(egui::vec2(editor_width, ui.available_height()), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(editor_width);
+                    self.editor(ui, notes);
+                });
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(PICKER_WIDTH);
+                ui.horizontal(|ui| {
+                    ui.label("넣을 동작");
+                    ui.selectable_value(&mut self.insert_as, InsertAs::Tap, "눌렀다 뗌");
+                    ui.selectable_value(&mut self.insert_as, InsertAs::Press, "누름");
+                    ui.selectable_value(&mut self.insert_as, InsertAs::Release, "뗌");
+                });
+                let enabled = self.selected.is_some();
+                if let Some(key) = picker::show(ui, &mut self.filter, enabled, keys::is_macro_key, None) {
+                    self.insert_key(key);
+                }
+            });
+        });
+
+        if self.confirming {
+            let mut lines = vec![format!(
+                "바뀌는 칸: {}",
+                changed.iter().map(|slot| (slot + 1).to_string()).collect::<Vec<_>>().join(", ")
+            )];
+            lines.push(match self.kind {
+                MacroKind::Custom => FLASH_WARNING.to_string(),
+                MacroKind::Quick => "12칸을 모두 씁니다. 키보드가 꺼지지는 않습니다.".to_string(),
+            });
+            let title = format!("{} 을(를) 키보드에 올릴까요?", self.what());
+            match common::confirm(ui, "confirm-macro", &title, &lines, "올리기") {
+                Some(true) => {
+                    jobs.push(self.upload_job(&loaded.path));
+                    self.confirming = false;
+                }
+                Some(false) => self.confirming = false,
+                None => {}
+            }
+        }
+    }
+
+    /// 12칸의 목록. 단계 수와 바이트 수만 보여 준다.
+    fn slot_list(&mut self, ui: &mut egui::Ui, changed: &[usize], notes: &mut Notes) {
+        let changed_color = ui.visuals().warn_fg_color;
+        let size = self.slot_size();
+        let mut picked = None;
+        for slot in 0..self.slot_count() {
+            let decoded = macros::decode(self.kind, self.slot_bytes(slot));
+            let mut text = egui::RichText::new(format!(
+                "{:<10} {:>3}단계  {:>3}/{size}",
+                self.slot_title(slot),
+                decoded.steps.len(),
+                decoded.used_bytes
+            ))
+            .monospace();
+            if changed.contains(&slot) {
+                text = text.color(changed_color);
+            }
+            if ui.selectable_label(self.selected == Some(slot), text).clicked() {
+                picked = Some(slot);
+            }
+        }
+        if let Some(slot) = picked {
+            if !self.select(slot) {
+                notes.push((
+                    "지금 칸의 내용이 형식에 맞지 않습니다. 먼저 고치거나 \"이 칸 되돌리기\"를 누르세요.".into(),
+                    true,
+                ));
+            }
+        }
+        ui.add_space(8.0);
+        ui.weak("칸을 고르면 그 칸의 내용이 보입니다.");
+    }
+
+    /// 고른 칸의 내용과 고치는 단추들.
+    fn editor(&mut self, ui: &mut egui::Ui, notes: &mut Notes) {
+        let Some(slot) = self.selected else {
+            ui.label("왼쪽에서 칸을 고르세요.");
+            return;
+        };
+        let size = self.slot_size();
+        let used = self.rows.iter().map(|action| if matches!(action, Action::Tap { .. }) { 2 } else { 1 }).sum::<usize>()
+            * self.kind.step_size();
+        ui.horizontal(|ui| {
+            ui.strong(self.slot_title(slot));
+            ui.label(format!("{}줄 · {used}/{size}바이트", self.rows.len()));
+        });
+        if let Some(error) = &self.row_error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("이 내용은 아직 반영되지 않았습니다: {error}"),
+            );
+        }
+
+        ui.horizontal(|ui| {
+            let has_row = self.selected_row.is_some();
+            if ui.add_enabled(has_row, egui::Button::new("위로")).clicked() {
+                self.move_selected_row(true);
+            }
+            if ui.add_enabled(has_row, egui::Button::new("아래로")).clicked() {
+                self.move_selected_row(false);
+            }
+            if ui.add_enabled(has_row, egui::Button::new("줄 지우기")).clicked() {
+                self.delete_selected_row();
+            }
+            ui.separator();
+            if ui.button("칸 비우기").clicked() {
+                self.clear_slot();
+            }
+            if ui.button("이 칸 되돌리기").clicked() {
+                self.revert_slot();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("글자");
+            ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(180.0));
+            if ui.add_enabled(!self.text.is_empty(), egui::Button::new("글자 넣기")).clicked() {
+                let text = std::mem::take(&mut self.text);
+                if let Err(error) = self.insert_text(&text) {
+                    notes.push((format!("글자를 넣지 못했습니다: {error}"), true));
+                    self.text = text;
+                }
+            }
+        });
+        ui.add_space(4.0);
+
+        let with_delay = self.kind == MacroKind::Custom;
+        let mut clicked_row = None;
+        let mut delay_changed = false;
+        egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
+            if self.rows.is_empty() {
+                ui.weak("비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.");
+            }
+            egui::Grid::new("macro-rows-grid").num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
+                if with_delay && !self.rows.is_empty() {
+                    ui.label("");
+                    ui.label("");
+                    ui.label("");
+                    ui.weak("쉬는 시간 (0.1초 단위)");
+                    ui.end_row();
+                }
+                for (index, action) in self.rows.iter_mut().enumerate() {
+                    ui.weak(format!("{}", index + 1));
+                    let is_selected = self.selected_row == Some(index);
+                    if ui.selectable_label(is_selected, keys::label(action_key(action))).clicked() {
+                        clicked_row = Some(index);
+                    }
+                    ui.label(action_kind(action));
+                    if with_delay {
+                        ui.horizontal(|ui| {
+                            let delay = action_delay(action);
+                            let response = ui.add(egui::DragValue::new(delay).range(0..=DELAY_MAX).speed(0.1));
+                            delay_changed |= response.changed();
+                            if *delay > 0 {
+                                ui.weak(format!("{}.{}초", *delay / 10, *delay % 10));
+                            }
+                        });
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(row) = clicked_row {
+            // 고른 줄을 다시 누르면 고르기를 푼다. 그러면 새 동작이 맨 뒤에 들어간다.
+            self.selected_row = if self.selected_row == Some(row) { None } else { Some(row) };
+        }
+        if delay_changed {
+            self.commit();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(kind: MacroKind) -> MacroTab {
+        let mut tab = MacroTab::new(kind);
+        let size = tab.slot_size() * tab.slot_count();
+        tab.set_device(None, Some(vec![0; size]));
+        tab
+    }
+
+    fn labels(tab: &MacroTab) -> Vec<String> {
+        tab.rows.iter().map(|action| action.to_string()).collect()
+    }
+
+    #[test]
+    fn selecting_a_slot_does_not_touch_its_bytes() {
+        let mut tab = MacroTab::new(MacroKind::Custom);
+        // 끝 표시 뒤에 예전 내용이 남아 있는 칸. 고르기만 해서는 그대로여야 한다.
+        let mut data = vec![0u8; CUSTOM_MACRO_SIZE * CUSTOM_MACRO_COUNT];
+        data[..6].copy_from_slice(&[4, 0x80, 4, 0, 0, 0]);
+        data[40] = 0x55;
+        tab.set_device(None, Some(data.clone()));
+
+        assert!(tab.select(0));
+
+        assert_eq!(labels(&tab), ["A"]);
+        assert_eq!(tab.buffer.edited, data);
+        assert!(!tab.has_edits());
+    }
+
+    #[test]
+    fn keys_are_added_one_after_another_even_when_they_repeat() {
+        let mut tab = tab(MacroKind::Quick);
+        tab.select(2);
+
+        tab.insert_key(4);
+        tab.insert_key(4);
+        tab.insert_key(5);
+
+        assert_eq!(labels(&tab), ["A", "A", "B"]);
+        assert_eq!(tab.slot_bytes(2)[..7], [4, 4, 4, 4, 5, 5, 0]);
+        assert_eq!(tab.buffer.changed_chunks(QUICK_MACRO_SIZE), [2]);
+    }
+
+    #[test]
+    fn a_new_key_goes_right_after_the_selected_row() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("ac").unwrap();
+        tab.selected_row = Some(0);
+
+        tab.insert_key(5);
+
+        assert_eq!(labels(&tab), ["A", "B", "C"]);
+        assert_eq!(tab.selected_row, Some(1));
+    }
+
+    #[test]
+    fn deleting_then_adding_keeps_the_position() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abc").unwrap();
+        tab.selected_row = Some(1);
+
+        tab.delete_selected_row();
+        tab.insert_key(7);
+
+        // B 를 지운 자리의 다음 줄(C) 뒤에 들어간다.
+        assert_eq!(labels(&tab), ["A", "C", "D"]);
+    }
+
+    #[test]
+    fn rows_move_up_and_down() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abc").unwrap();
+        tab.selected_row = Some(2);
+
+        tab.move_selected_row(true);
+        assert_eq!(labels(&tab), ["A", "C", "B"]);
+        tab.move_selected_row(true);
+        tab.move_selected_row(true); // 맨 위에서는 더 올라가지 않는다
+        assert_eq!(labels(&tab), ["C", "A", "B"]);
+        tab.move_selected_row(false);
+        assert_eq!(labels(&tab), ["A", "C", "B"]);
+    }
+
+    #[test]
+    fn a_key_left_held_is_not_written_and_blocks_leaving_the_slot() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_as = InsertAs::Press;
+
+        tab.insert_key(keys::LSHIFT);
+
+        assert!(tab.row_error.is_some());
+        assert!(tab.slot_bytes(0).iter().all(|&byte| byte == 0));
+        assert!(!tab.select(1));
+        assert!(tab.has_edits());
+
+        // 뗌을 넣으면 형식이 맞아 반영된다.
+        tab.insert_as = InsertAs::Release;
+        tab.insert_key(keys::LSHIFT);
+        assert!(tab.row_error.is_none());
+        assert_ne!(tab.slot_bytes(0)[0], 0);
+        assert!(tab.select(1));
+    }
+
+    #[test]
+    fn too_many_keys_are_refused_with_a_reason() {
+        let mut tab = tab(MacroKind::Quick);
+        tab.select(0);
+
+        // 한 칸은 76바이트, 눌렀다 뗌 하나가 2바이트다.
+        let result = tab.insert_text(&"a".repeat(39));
+
+        assert!(result.is_ok());
+        assert!(tab.row_error.is_some());
+        assert!(tab.slot_bytes(0).iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn reverting_a_slot_brings_back_the_keyboard_content() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(3);
+        tab.insert_text("hello").unwrap();
+        assert!(tab.has_edits());
+
+        tab.revert_slot();
+
+        assert!(!tab.has_edits());
+        assert!(tab.rows.is_empty());
+    }
+
+    #[test]
+    fn delay_is_kept_for_custom_macros() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_key(4);
+        *action_delay(&mut tab.rows[0]) = 15;
+        tab.commit();
+
+        // 누름(0x80 은 누름 표시), 그다음 1.5초 쉬는 뗌
+        assert_eq!(tab.slot_bytes(0)[..5], [4, 0x80, 4, 15, 0]);
+        tab.reload_rows();
+        assert_eq!(labels(&tab), ["A +1.5s"]);
+    }
+
+    #[test]
+    fn upload_jobs_go_to_the_right_place() {
+        assert!(matches!(
+            tab(MacroKind::Custom).upload_job("p"),
+            Job::UploadFlash { region: Region::CustomMacro, data, .. } if data.len() == 2016
+        ));
+        assert!(matches!(
+            tab(MacroKind::Quick).upload_job("p"),
+            Job::UploadQuickMacros { data, .. } if data.len() == 912
+        ));
+    }
+}

@@ -3,13 +3,13 @@
 //! 화면에서 고친 내용은 "키보드에 올리기" 를 누르기 전까지 키보드에 쓰지 않는다. 고친 칸은
 //! 색으로 표시한다.
 
-use std::path::Path;
-
-use bm_core::keys::{self, KeyKind};
+use bm_core::keys;
 use bm_core::layout::{BoardLayout, COLUMNS, LAYERS};
 use bm_core::savefile::{self, Region};
 use eframe::egui;
 
+use crate::common::{self, extension, file_name, Notes, FLASH_WARNING};
+use crate::picker;
 use crate::worker::{Job, Loaded};
 
 const LAYER_NAMES: [&str; LAYERS] = ["Normal", "FN", "FN2", "FN3"];
@@ -30,29 +30,6 @@ pub struct KeymapTab {
     filter: String,
     /// 올리기 전에 확인을 묻는 창이 떠 있는가.
     confirming: bool,
-}
-
-/// 오른쪽 목록에 보여 줄 묶음과 그 이름. 보여 주는 순서다.
-fn group_title(kind: KeyKind) -> Option<(usize, &'static str)> {
-    Some(match kind {
-        KeyKind::Normal => (0, "일반 키"),
-        KeyKind::Modifier => (1, "조합 키"),
-        KeyKind::Function | KeyKind::EscTilde => (2, "FN · LED · 잠금"),
-        KeyKind::DualAction(_) => (3, "듀얼 액션"),
-        KeyKind::CustomMacro(_) => (4, "커스텀 매크로"),
-        KeyKind::QuickMacro(_) => (5, "퀵 매크로"),
-        KeyKind::Multimedia => (6, "멀티미디어"),
-        KeyKind::Extended => (7, "확장 키"),
-        KeyKind::None | KeyKind::Unassigned => return None,
-    })
-}
-
-fn extension(path: &Path) -> String {
-    path.extension().and_then(|text| text.to_str()).unwrap_or("").to_ascii_lowercase()
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 impl KeymapTab {
@@ -95,7 +72,7 @@ impl KeymapTab {
         self.device.iter().zip(&self.edited).filter(|(old, new)| old != new).count()
     }
 
-    fn open_file(&mut self, layout: &BoardLayout, notes: &mut Vec<(String, bool)>) {
+    fn open_file(&mut self, layout: &BoardLayout, notes: &mut Notes) {
         let Some(path) = rfd::FileDialog::new().add_filter("키맵 파일", &["hex", "json"]).pick_file()
         else {
             return;
@@ -117,7 +94,7 @@ impl KeymapTab {
         }
     }
 
-    fn save_file(&self, layout: &BoardLayout, notes: &mut Vec<(String, bool)>) {
+    fn save_file(&self, layout: &BoardLayout, notes: &mut Notes) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("키맵 파일 (.hex)", &["hex"])
             .add_filter("키맵 파일 (.json)", &["json"])
@@ -150,7 +127,7 @@ impl KeymapTab {
         loaded: &Loaded,
         busy: bool,
         jobs: &mut Vec<Job>,
-        notes: &mut Vec<(String, bool)>,
+        notes: &mut Notes,
     ) {
         let Some(layout) = self.layout else {
             ui.label("이 펌웨어의 키맵은 아직 다루지 못합니다.");
@@ -198,27 +175,18 @@ impl KeymapTab {
         });
 
         if self.confirming {
-            let mut upload = false;
-            let mut cancel = false;
-            let modal = egui::Modal::new(egui::Id::unique("confirm-keymap")).show(ui.ctx(), |ui| {
-                ui.set_width(420.0);
-                ui.heading("키맵을 키보드에 올릴까요?");
-                ui.add_space(6.0);
-                ui.label(format!("바뀌는 키: {changed}칸"));
-                ui.label(
-                    "올리는 동안 키보드가 꺼졌다가 다시 켜집니다. 10초에서 30초쯤 그 키보드로 입력할 수 없습니다.",
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    upload = ui.button("올리기").clicked();
-                    cancel = ui.button("취소").clicked();
-                });
-            });
-            if upload {
-                jobs.push(Job::UploadKeymap { path: loaded.path.clone(), keymap: self.edited.clone() });
-            }
-            if upload || cancel || modal.should_close() {
-                self.confirming = false;
+            let lines = [format!("바뀌는 키: {changed}칸"), FLASH_WARNING.to_string()];
+            match common::confirm(ui, "confirm-keymap", "키맵을 키보드에 올릴까요?", &lines, "올리기") {
+                Some(true) => {
+                    jobs.push(Job::UploadFlash {
+                        path: loaded.path.clone(),
+                        region: Region::Keymap,
+                        data: self.edited.clone(),
+                    });
+                    self.confirming = false;
+                }
+                Some(false) => self.confirming = false,
+                None => {}
             }
         }
     }
@@ -278,50 +246,8 @@ impl KeymapTab {
             }
         }
         debug_assert!(self.selected.is_none_or(|cell| cell < layout.layer_size()));
-        ui.horizontal(|ui| {
-            ui.label("찾기");
-            ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(200.0));
-        });
-        ui.add_space(4.0);
-
-        let filter = self.filter.trim().to_lowercase();
-        let mut groups: Vec<(usize, &'static str, Vec<(u8, &'static str)>)> = Vec::new();
-        for (index, name) in keys::all() {
-            let Some((order, title)) = group_title(keys::kind(index)) else {
-                continue;
-            };
-            if !filter.is_empty() && !name.to_lowercase().contains(&filter) {
-                continue;
-            }
-            match groups.iter_mut().find(|(group, _, _)| *group == order) {
-                Some((_, _, members)) => members.push((index, name)),
-                None => groups.push((order, title, vec![(index, name)])),
-            }
-        }
-        groups.sort_by_key(|(order, _, _)| *order);
-
-        let mut picked = None;
-        ui.add_enabled_ui(self.selected.is_some(), |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                if filter.is_empty() && ui.button("없음 (칸 비우기)").clicked() {
-                    picked = Some(0);
-                }
-                for (_, title, members) in &groups {
-                    ui.add_space(6.0);
-                    ui.strong(*title);
-                    ui.horizontal_wrapped(|ui| {
-                        for (index, name) in members {
-                            if ui.button(*name).clicked() {
-                                picked = Some(*index);
-                            }
-                        }
-                    });
-                }
-                if groups.is_empty() {
-                    ui.weak("찾는 키가 없습니다.");
-                }
-            });
-        });
+        let enabled = self.selected.is_some();
+        let picked = picker::show(ui, &mut self.filter, enabled, |_| true, Some("없음 (칸 비우기)"));
         if let (Some(index), Some(cell)) = (picked, self.selected) {
             self.edited[layer_start + cell] = index;
         }
@@ -384,12 +310,5 @@ mod tests {
         tab.set_device(BoardLayout::for_firmware(FirmwareKind::Gb4u), Some(vec![3; 544]));
 
         assert_eq!(tab.edited, vec![3; 544]);
-    }
-
-    #[test]
-    fn every_named_key_lands_in_a_group() {
-        for (index, name) in keys::all() {
-            assert!(group_title(keys::kind(index)).is_some(), "{index} {name}");
-        }
     }
 }
