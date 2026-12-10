@@ -518,3 +518,58 @@ mod tests {
         );
     }
 }
+
+/// 사람이 읽는 단위(`Action`)의 목록을 단계로 되돌린다. `actions` 의 반대다.
+///
+/// "눌렀다 뗌"은 누름과 뗌 두 단계가 되고, 딜레이는 뗌 쪽에 붙는다.
+pub fn steps_from_actions(actions: &[Action]) -> Vec<MacroStep> {
+    let mut steps = Vec::new();
+    for action in actions {
+        match *action {
+            Action::Tap { key, delay } => {
+                steps.push(MacroStep::press(key));
+                steps.push(MacroStep::release(key).with_delay(delay));
+            }
+            Action::Press { key, delay } => steps.push(MacroStep::press(key).with_delay(delay)),
+            Action::Release { key, delay } => steps.push(MacroStep::release(key).with_delay(delay)),
+        }
+    }
+    steps
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use crate::keys;
+
+    #[test]
+    fn actions_and_steps_convert_both_ways() {
+        let list = vec![
+            Action::Press { key: keys::LSHIFT, delay: 0 },
+            Action::Tap { key: 4, delay: 0 },
+            Action::Tap { key: 5, delay: 12 },
+            Action::Release { key: keys::LSHIFT, delay: 3 },
+        ];
+
+        let steps = steps_from_actions(&list);
+
+        assert_eq!(steps.len(), 6);
+        assert_eq!(actions(&steps), list);
+    }
+
+    #[test]
+    fn text_survives_the_round_trip_through_actions() {
+        let steps = steps_for_text("Hello, World!").unwrap();
+
+        assert_eq!(steps_from_actions(&actions(&steps)), steps);
+    }
+
+    #[test]
+    fn steps_made_from_actions_encode_and_decode_to_the_same_actions() {
+        let list = vec![Action::Tap { key: 4, delay: 5 }, Action::Tap { key: 4, delay: 0 }];
+
+        let bytes = encode(MacroKind::Custom, &steps_from_actions(&list), 168).unwrap();
+
+        assert_eq!(actions(&decode(MacroKind::Custom, &bytes).steps), list);
+    }
+}

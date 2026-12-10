@@ -1,10 +1,15 @@
 //! 창 전체. 위에 키보드 고르는 줄, 가운데에 탭, 아래에 진행 상황이 있다.
 
+use bm_core::macros::MacroKind;
+use bm_core::savefile::Region;
 use eframe::egui;
 
+use crate::common::{self, Notes};
+use crate::dual_tab::DualTab;
 use crate::keymap_tab::KeymapTab;
+use crate::macro_tab::MacroTab;
 use crate::options_tab::OptionsTab;
-use crate::screenshot::ScreenshotPlan;
+use crate::screenshot::{Demo, ScreenshotPlan};
 use crate::worker::{DeviceRow, Event, Job, Loaded, Worker, REFRESH_NAME};
 
 /// 아래쪽에 남겨 두는 소식의 수.
@@ -14,6 +19,9 @@ const STATUS_LINES: usize = 4;
 pub enum Tab {
     Options,
     Keymap,
+    DualAction,
+    CustomMacro,
+    QuickMacro,
 }
 
 /// 아래쪽에 보이는 소식 한 줄.
@@ -30,8 +38,8 @@ pub struct App {
     /// 고른 키보드의 장치 경로.
     selected: Option<String>,
     /// 고른 키보드에서 읽은 설정.
-    loaded: Option<Loaded>,
-    /// 고친 키맵이 있는데 다른 키보드를 골랐을 때, 확인을 기다리는 키보드의 장치 경로.
+    loaded: Option<Box<Loaded>>,
+    /// 올리지 않은 내용이 있는데 다른 키보드를 골랐을 때, 확인을 기다리는 키보드의 장치 경로.
     pending_switch: Option<String>,
     tab: Tab,
     /// 지금 하는 일의 진행 상황.
@@ -39,6 +47,9 @@ pub struct App {
     status: Vec<StatusLine>,
     options: OptionsTab,
     keymap: KeymapTab,
+    dual: DualTab,
+    custom_macros: MacroTab,
+    quick_macros: MacroTab,
     screenshot: Option<ScreenshotPlan>,
 }
 
@@ -51,6 +62,9 @@ impl App {
         let screenshot = ScreenshotPlan::from_environment();
         let tab = match screenshot.as_ref().map(|plan| plan.tab.as_str()) {
             Some("keymap") => Tab::Keymap,
+            Some("dual") => Tab::DualAction,
+            Some("macro") => Tab::CustomMacro,
+            Some("qmacro") => Tab::QuickMacro,
             _ => Tab::Options,
         };
         App {
@@ -65,6 +79,9 @@ impl App {
             status: Vec::new(),
             options: OptionsTab::default(),
             keymap: KeymapTab::default(),
+            dual: DualTab::default(),
+            custom_macros: MacroTab::new(MacroKind::Custom),
+            quick_macros: MacroTab::new(MacroKind::Quick),
             screenshot,
         }
     }
@@ -76,11 +93,26 @@ impl App {
         }
     }
 
+    /// 키보드에 올리지 않은 고친 내용이 어느 탭에든 있는가.
+    fn has_edits(&self) -> bool {
+        self.keymap.has_edits()
+            || self.dual.has_edits()
+            || self.custom_macros.has_edits()
+            || self.quick_macros.has_edits()
+    }
+
+    fn reset_tabs(&mut self) {
+        self.options = OptionsTab::default();
+        self.keymap = KeymapTab::default();
+        self.dual = DualTab::default();
+        self.custom_macros = MacroTab::new(MacroKind::Custom);
+        self.quick_macros = MacroTab::new(MacroKind::Quick);
+    }
+
     fn select(&mut self, path: String) {
         if self.selected.as_ref() != Some(&path) {
             self.loaded = None;
-            self.options = OptionsTab::default();
-            self.keymap = KeymapTab::default();
+            self.reset_tabs();
         }
         self.selected = Some(path.clone());
         self.worker.submit(Job::Load { path });
@@ -98,13 +130,10 @@ impl App {
                 if still_there {
                     let path = self.selected.clone().expect("위에서 있는 것을 확인했다");
                     self.worker.submit(Job::Load { path });
-                } else if self.selected.is_some() && self.keymap.has_edits() {
+                } else if self.selected.is_some() && self.has_edits() {
                     // 올리다가 멈춰 키보드가 부트로더 상태로 남았을 때도 여기로 온다.
-                    // 고치던 키맵을 지켜야 되돌린 뒤에 다시 올릴 수 있다.
-                    self.say(
-                        "고른 키보드가 보이지 않습니다. 고치던 키맵은 그대로 두었습니다.",
-                        true,
-                    );
+                    // 고치던 내용을 지켜야 되돌린 뒤에 다시 올릴 수 있다.
+                    self.say("고른 키보드가 보이지 않습니다. 고치던 내용은 그대로 두었습니다.", true);
                 } else if let Some(first) = self.devices.first() {
                     self.select(first.path.clone());
                 } else {
@@ -116,6 +145,9 @@ impl App {
                 if self.selected.as_ref() == Some(&loaded.path) {
                     self.options.set_info(&loaded.info);
                     self.keymap.set_device(loaded.layout, loaded.keymap.clone());
+                    self.dual.set_device(loaded.layout, loaded.dual_action.clone());
+                    self.custom_macros.set_device(loaded.layout, loaded.custom_macros.clone());
+                    self.quick_macros.set_device(loaded.layout, Some(loaded.quick_macros.clone()));
                     self.loaded = Some(loaded);
                 }
             }
@@ -143,6 +175,38 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// 개발용. 화면을 찍기 전에 내용을 고친 것처럼 만든다. (`screenshot` 모듈 참고)
+    fn run_demo(&mut self) {
+        if self.worker.is_busy() {
+            return;
+        }
+        let (Some(plan), Some(loaded)) = (&mut self.screenshot, &self.loaded) else {
+            return;
+        };
+        let Some(demo) = plan.take_demo() else {
+            return;
+        };
+        let path = loaded.path.clone();
+        let job = match demo.what {
+            Demo::Keymap { layer, cell, key } => {
+                self.keymap.demo_edit(layer, cell, key, demo.confirm);
+                Job::UploadFlash { path, region: Region::Keymap, data: self.keymap.edited().to_vec() }
+            }
+            Demo::Dual { pair, compound, alone } => {
+                self.dual.demo_edit(pair, compound, alone);
+                self.dual.upload_job(&path)
+            }
+            Demo::Macro { slot, text } => {
+                let tab = if self.tab == Tab::QuickMacro { &mut self.quick_macros } else { &mut self.custom_macros };
+                tab.demo_text(slot, &text);
+                tab.upload_job(&path)
+            }
+        };
+        if demo.upload {
+            self.worker.submit(job);
         }
     }
 
@@ -175,7 +239,7 @@ impl App {
                 }
             });
             if let Some(path) = picked {
-                if self.keymap.has_edits() {
+                if self.has_edits() {
                     self.pending_switch = Some(path);
                 } else {
                     self.select(path);
@@ -185,6 +249,9 @@ impl App {
             ui.separator();
             ui.selectable_value(&mut self.tab, Tab::Options, "옵션");
             ui.selectable_value(&mut self.tab, Tab::Keymap, "키맵");
+            ui.selectable_value(&mut self.tab, Tab::DualAction, "듀얼 액션");
+            ui.selectable_value(&mut self.tab, Tab::CustomMacro, "커스텀 매크로");
+            ui.selectable_value(&mut self.tab, Tab::QuickMacro, "퀵 매크로");
 
             if busy {
                 ui.separator();
@@ -226,20 +293,7 @@ impl eframe::App for App {
         for event in self.worker.poll() {
             self.handle(event);
         }
-        // 개발용. 화면을 찍기 전에 키맵을 고친 것처럼 만든다.
-        if !self.worker.is_busy() {
-            if let (Some(plan), Some(loaded)) = (&mut self.screenshot, &self.loaded) {
-                if let Some(demo) = plan.take_demo() {
-                    self.keymap.demo_edit(demo.layer, demo.cell, demo.key, demo.confirm);
-                    if demo.upload {
-                        self.worker.submit(Job::UploadKeymap {
-                            path: loaded.path.clone(),
-                            keymap: self.keymap.edited().to_vec(),
-                        });
-                    }
-                }
-            }
-        }
+        self.run_demo();
         let busy = self.worker.is_busy();
 
         egui::Panel::top("top").show(ui, |ui| {
@@ -254,7 +308,7 @@ impl eframe::App for App {
         });
 
         let mut jobs = Vec::new();
-        let mut notes = Vec::new();
+        let mut notes: Notes = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| match &self.loaded {
             None if self.selected.is_none() => {
                 ui.label("ps2avrGB 키보드를 연결하고 새로 고침을 누르세요.");
@@ -265,6 +319,9 @@ impl eframe::App for App {
             Some(loaded) => match self.tab {
                 Tab::Options => self.options.show(ui, loaded, busy, &mut jobs),
                 Tab::Keymap => self.keymap.show(ui, loaded, busy, &mut jobs, &mut notes),
+                Tab::DualAction => self.dual.show(ui, loaded, busy, &mut jobs, &mut notes),
+                Tab::CustomMacro => self.custom_macros.show(ui, loaded, busy, &mut jobs, &mut notes),
+                Tab::QuickMacro => self.quick_macros.show(ui, loaded, busy, &mut jobs, &mut notes),
             },
         });
         for job in jobs {
@@ -275,24 +332,14 @@ impl eframe::App for App {
         }
 
         if let Some(path) = self.pending_switch.clone() {
-            let mut switch = false;
-            let mut cancel = false;
-            let modal = egui::Modal::new(egui::Id::unique("confirm-switch")).show(ui.ctx(), |ui| {
-                ui.set_width(420.0);
-                ui.heading("다른 키보드로 바꿀까요?");
-                ui.add_space(6.0);
-                ui.label("키맵 탭에 아직 키보드에 올리지 않은 내용이 있습니다. 바꾸면 그 내용은 사라집니다.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    switch = ui.button("버리고 바꾸기").clicked();
-                    cancel = ui.button("취소").clicked();
-                });
-            });
-            if switch {
-                self.pending_switch = None;
-                self.select(path);
-            } else if cancel || modal.should_close() {
-                self.pending_switch = None;
+            let lines = ["아직 키보드에 올리지 않은 내용이 있습니다. 바꾸면 그 내용은 사라집니다.".to_string()];
+            match common::confirm(ui, "confirm-switch", "다른 키보드로 바꿀까요?", &lines, "버리고 바꾸기") {
+                Some(true) => {
+                    self.pending_switch = None;
+                    self.select(path);
+                }
+                Some(false) => self.pending_switch = None,
+                None => {}
             }
         }
 

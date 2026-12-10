@@ -2,13 +2,21 @@
 //!
 //! 환경 변수 `BM_GUI_SCREENSHOT` 에 PNG 파일 경로를 주고 실행하면, 키보드의 설정을 다 읽은 뒤
 //! 화면을 그 파일로 저장하고 프로그램을 끝낸다. `BM_GUI_TAB` 으로 처음 보일 탭을 고른다
-//! (`options` 또는 `keymap`). 환경 변수가 없으면 아무 일도 하지 않는다.
+//! (`options`, `keymap`, `dual`, `macro`, `qmacro`). 환경 변수가 없으면 아무 일도 하지 않는다.
 //!
-//! 키맵 탭을 손으로 누르지 않고 확인할 때는 다음을 함께 준다.
+//! 손으로 누르지 않고 확인할 때는 다음 가운데 하나를 함께 준다.
 //!
-//! - `BM_GUI_DEMO_EDIT=레이어,칸,키번호` : 그 칸을 고르고 값을 넣은 것처럼 만든다.
-//! - `BM_GUI_DEMO_CONFIRM=1` : 올리기 전에 묻는 창을 띄운 채로 찍는다.
-//! - `BM_GUI_DEMO_UPLOAD=1` : 고친 키맵을 **실제로 키보드에 올린 뒤에** 찍는다.
+//! - `BM_GUI_DEMO_EDIT=레이어,칸,키번호` : 키맵의 그 칸을 고르고 값을 넣은 것처럼 만든다.
+//! - `BM_GUI_DEMO_DUAL=쌍,누르고 있을 때의 키번호,짧게 눌렀을 때의 키번호` : 듀얼 액션 한 쌍을 바꾼다.
+//! - `BM_GUI_DEMO_MACRO=칸,글자들` : 보고 있는 매크로 탭의 그 칸을 고르고 글자들로 채운다.
+//!
+//! 그리고 필요하면 아래를 더한다.
+//!
+//! - `BM_GUI_DEMO_CONFIRM=1` : 올리기 전에 묻는 창을 띄운 채로 찍는다. (키맵만)
+//! - `BM_GUI_DEMO_UPLOAD=1` : 고친 내용을 **실제로 키보드에 올린 뒤에** 찍는다.
+//!
+//! 매크로 탭은 칸을 고르지 않으면 내용이 보이지 않는다. `BM_GUI_DEMO_MACRO` 는 그 칸을 준 글자들로
+//! 바꾼 뒤에 보여 주므로, 키보드에 있던 내용이 그림에 남지 않는다.
 
 use std::io::BufWriter;
 use std::path::PathBuf;
@@ -21,25 +29,44 @@ use eframe::egui;
 const SETTLE_FRAMES: u32 = 20;
 
 /// 찍기 전에 화면에 해 둘 일.
-#[derive(Debug, Clone, Copy)]
-pub struct DemoEdit {
-    pub layer: usize,
-    pub cell: usize,
-    pub key: u8,
+#[derive(Debug, Clone)]
+pub enum Demo {
+    Keymap { layer: usize, cell: usize, key: u8 },
+    Dual { pair: usize, compound: u8, alone: u8 },
+    Macro { slot: usize, text: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct DemoPlan {
+    pub what: Demo,
     pub confirm: bool,
     pub upload: bool,
 }
 
-fn demo_from_environment() -> Option<DemoEdit> {
-    let text = std::env::var("BM_GUI_DEMO_EDIT").ok()?;
+/// 쉼표로 나눈 숫자 세 개를 읽는다.
+fn three_numbers(text: &str) -> Option<[usize; 3]> {
     let mut numbers = text.split(',').map(|word| word.trim().parse::<usize>());
-    let layer = numbers.next()?.ok()?;
-    let cell = numbers.next()?.ok()?;
-    let key = u8::try_from(numbers.next()?.ok()?).ok()?;
-    Some(DemoEdit {
-        layer,
-        cell,
-        key,
+    let first = numbers.next()?.ok()?;
+    let second = numbers.next()?.ok()?;
+    let third = numbers.next()?.ok()?;
+    Some([first, second, third])
+}
+
+fn demo_from_environment() -> Option<DemoPlan> {
+    let what = if let Ok(text) = std::env::var("BM_GUI_DEMO_EDIT") {
+        let [layer, cell, key] = three_numbers(&text)?;
+        Demo::Keymap { layer, cell, key: u8::try_from(key).ok()? }
+    } else if let Ok(text) = std::env::var("BM_GUI_DEMO_DUAL") {
+        let [pair, compound, alone] = three_numbers(&text)?;
+        Demo::Dual { pair, compound: u8::try_from(compound).ok()?, alone: u8::try_from(alone).ok()? }
+    } else if let Ok(text) = std::env::var("BM_GUI_DEMO_MACRO") {
+        let (slot, text) = text.split_once(',')?;
+        Demo::Macro { slot: slot.trim().parse().ok()?, text: text.to_string() }
+    } else {
+        return None;
+    };
+    Some(DemoPlan {
+        what,
         confirm: std::env::var_os("BM_GUI_DEMO_CONFIRM").is_some(),
         upload: std::env::var_os("BM_GUI_DEMO_UPLOAD").is_some(),
     })
@@ -48,7 +75,7 @@ fn demo_from_environment() -> Option<DemoEdit> {
 pub struct ScreenshotPlan {
     path: PathBuf,
     pub tab: String,
-    demo: Option<DemoEdit>,
+    demo: Option<DemoPlan>,
     frames_ready: u32,
     requested: bool,
     saved: Arc<AtomicBool>,
@@ -68,7 +95,7 @@ impl ScreenshotPlan {
     }
 
     /// 찍기 전에 해 둘 일을 한 번만 꺼낸다.
-    pub fn take_demo(&mut self) -> Option<DemoEdit> {
+    pub fn take_demo(&mut self) -> Option<DemoPlan> {
         self.demo.take()
     }
 
