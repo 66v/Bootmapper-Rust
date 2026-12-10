@@ -24,9 +24,9 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use bm_core::bootloader::{self, Bootloader, FlashPlan};
+use bm_core::bootloader::Bootloader;
 use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb};
 use bm_core::keys;
 use bm_core::layout::{
@@ -35,13 +35,16 @@ use bm_core::layout::{
 };
 use bm_core::macros::{self, MacroKind};
 use bm_core::options::{LockKey, Setting, FN_LOCK_LED_NONE};
-use bm_core::protocol::{PRODUCT_ID, VENDOR_ID, VENDOR_USAGE_PAGE};
 use bm_core::savefile::{self, Region};
 use bm_core::keyboard::RAINBOW_COLOR_COUNT;
 use bm_core::{BoardLayout, Keyboard};
 use bm_hid::{DeviceEntry, HidDevice};
+use bm_ops::{
+    bootloaders, keyboards, read_quick_macros, wait_for_bootloader, wait_for_keyboard, FlashJob,
+    Step,
+};
 
-type AnyResult<T> = Result<T, Box<dyn Error>>;
+type AnyResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 const USAGE: &str = "\
 사용법:
@@ -223,14 +226,6 @@ fn offline_layout(options: &Options) -> BoardLayout {
         .expect("--board 로 고를 수 있는 기판은 모두 정보가 있다")
 }
 
-/// 연결된 키보드들의 설정용 컬렉션. 순서가 `bm list` 의 번호다.
-fn keyboards() -> AnyResult<Vec<DeviceEntry>> {
-    Ok(bm_hid::list_devices(VENDOR_ID, PRODUCT_ID)?
-        .into_iter()
-        .filter(|entry| entry.usage_page == VENDOR_USAGE_PAGE)
-        .collect())
-}
-
 /// 대상 키보드를 고른다.
 ///
 /// 여러 대가 연결돼 있는데 번호를 주지 않으면 고르지 않는다. 엉뚱한 키보드를 건드리지 않기 위해서다.
@@ -402,7 +397,7 @@ fn extension(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn wrong_extension(kind: Kind, extension: &str) -> Box<dyn Error> {
+fn wrong_extension(kind: Kind, extension: &str) -> Box<dyn Error + Send + Sync> {
     format!("{} 파일의 확장자로 .{extension} 는 쓸 수 없습니다.", kind.name()).into()
 }
 
@@ -731,22 +726,6 @@ fn convert(options: &Options, input: &str, output: &str) -> AnyResult<()> {
     write_and_verify(Kind::Keymap, output, &loaded, options.force)
 }
 
-/// 키보드의 퀵 매크로 12칸을 읽는다.
-///
-/// 칸마다 76바이트로 맞춰 이어 붙이고, 키보드가 실제로 돌려준 한 칸의 크기를 함께 돌려준다.
-fn read_quick_macros(keyboard: &Keyboard<HidDevice>) -> AnyResult<(Vec<u8>, usize)> {
-    let with_extra = keyboard.read_info()?.has_quick_macro_extra();
-    let mut slot_size = QUICK_MACRO_SIZE;
-    let mut all = Vec::with_capacity(QUICK_MACRO_COUNT * QUICK_MACRO_SIZE);
-    for index in 0..QUICK_MACRO_COUNT {
-        let mut slot = keyboard.read_quick_macro(index, with_extra)?;
-        slot_size = slot.len();
-        slot.resize(QUICK_MACRO_SIZE, 0);
-        all.extend(slot);
-    }
-    Ok((all, slot_size))
-}
-
 /// `bm set` 이 받은 요청.
 enum SetRequest {
     One(Setting),
@@ -941,67 +920,6 @@ fn upload_quick_macros(options: &Options, path: &str) -> AnyResult<()> {
     Ok(())
 }
 
-/// 부트로더가 나타나거나 키보드가 돌아오기를 기다리는 시간.
-const DEVICE_WAIT: Duration = Duration::from_secs(60);
-/// 장치 목록을 다시 보는 간격.
-const DEVICE_POLL: Duration = Duration::from_millis(300);
-
-/// 연결된 부트로더. 벤더 ID 와 제품 ID 가 같은 다른 장치를 제품 이름으로 걸러 낸다.
-fn bootloaders() -> AnyResult<Vec<DeviceEntry>> {
-    Ok(bm_hid::list_devices(bootloader::VENDOR_ID, bootloader::PRODUCT_ID)?
-        .into_iter()
-        .filter(|entry| entry.product == bootloader::PRODUCT_NAME)
-        .collect())
-}
-
-/// `probe` 가 값을 돌려줄 때까지 기다린다. 시간이 다 되면 `None`.
-fn wait_for<T>(mut probe: impl FnMut() -> AnyResult<Option<T>>) -> AnyResult<Option<T>> {
-    let deadline = Instant::now() + DEVICE_WAIT;
-    loop {
-        if let Some(found) = probe()? {
-            return Ok(Some(found));
-        }
-        if Instant::now() >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(DEVICE_POLL);
-    }
-}
-
-/// 부트로더가 하나 나타날 때까지 기다렸다가 연다.
-fn wait_for_bootloader() -> AnyResult<Bootloader<HidDevice>> {
-    let entry = wait_for(|| Ok(bootloaders()?.into_iter().next()))?.ok_or(
-        "부트로더가 나타나지 않았습니다. 키보드가 그대로 켜져 있으면 아무것도 바뀌지 않은 것입니다. \
-         키보드가 사라졌다면 USB 케이블을 뽑았다 꽂은 뒤 bm bootloader status 로 확인하세요.",
-    )?;
-    // 장치가 막 나타난 직후에는 열기가 실패할 수 있어 몇 번 다시 해 본다.
-    let device = wait_for(|| Ok(bm_hid::open(&entry).ok()))?
-        .ok_or("부트로더를 찾았지만 열지 못했습니다.")?;
-    Ok(Bootloader::new(device))
-}
-
-/// 경로가 `path` 인 키보드가 돌아와 설정 정보를 읽을 수 있을 때까지 기다렸다가 연다.
-fn wait_for_keyboard(path: &str) -> AnyResult<Keyboard<HidDevice>> {
-    wait_for(|| {
-        let Some(entry) = keyboards()?.into_iter().find(|entry| entry.path == path) else {
-            return Ok(None);
-        };
-        let Ok(device) = bm_hid::open(&entry) else {
-            return Ok(None);
-        };
-        let keyboard = Keyboard::new(device);
-        Ok(keyboard.read_info().is_ok().then_some(keyboard))
-    })?
-    .ok_or_else(|| {
-        "키보드가 다시 나타나지 않았습니다. bm bootloader status 로 상태를 확인하세요. \
-         부트로더 상태로 남아 있으면 bm bootloader leave 로 되돌립니다."
-            .into()
-    })
-}
-
-const STILL_IN_BOOTLOADER: &str = "키보드는 지금 부트로더 상태입니다. bm bootloader leave 로 되돌린 뒤 \
-     같은 upload 명령을 다시 실행하세요. 되돌린 키보드에는 일부만 바뀐 내용이 들어 있을 수 있습니다.";
-
 fn bootloader_command(options: &Options, action: &str) -> AnyResult<()> {
     match action {
         "status" => bootloader_status(),
@@ -1056,42 +974,12 @@ fn bootloader_enter(options: &Options) -> AnyResult<()> {
 
 /// 부트로더 상태인 키보드를 펌웨어로 되돌린다. 플래시에는 쓰지 않는다.
 fn bootloader_leave() -> AnyResult<()> {
-    let found = bootloaders()?;
-    let entry = match found.as_slice() {
-        [] => return Err("부트로더 상태인 키보드가 없습니다.".into()),
-        [entry] => entry,
-        _ => return Err("부트로더 상태인 키보드가 여러 대입니다. 한 대만 남기고 다시 실행하세요.".into()),
-    };
-    let before = keyboards()?.len();
-    // 키보드가 응답하기 전에 재시작하면 실패로 돌아온다. 키보드가 돌아오는지로 판단한다.
-    let _ = Bootloader::new(bm_hid::open(entry)?).leave();
-    println!("키보드가 다시 켜지기를 기다립니다...");
-    let returned = wait_for(|| Ok((bootloaders()?.is_empty() && keyboards()?.len() > before).then_some(())))?;
-    if returned.is_none() {
-        return Err("키보드가 펌웨어로 돌아오지 않았습니다. USB 케이블을 뽑았다 꽂은 뒤 bm bootloader status 로 확인하세요.".into());
+    if !bootloaders()?.is_empty() {
+        println!("키보드가 다시 켜지기를 기다립니다...");
     }
+    bm_ops::leave_bootloader()?;
     println!("펌웨어로 돌아왔습니다.");
     list()
-}
-
-/// 플래시에 있는 설정 하나를 영역 전체 크기로 읽는다. 듀얼 액션은 128바이트다.
-fn read_flash_region(
-    keyboard: &Keyboard<HidDevice>,
-    layout: &BoardLayout,
-    kind: Kind,
-) -> AnyResult<Vec<u8>> {
-    Ok(match kind {
-        Kind::Keymap => keyboard.read_keymap(layout)?,
-        Kind::Macro => {
-            let mut all = Vec::with_capacity(CUSTOM_MACRO_COUNT * CUSTOM_MACRO_SIZE);
-            for index in 0..CUSTOM_MACRO_COUNT {
-                all.extend(keyboard.read_custom_macro(index)?);
-            }
-            all
-        }
-        Kind::DualAction => keyboard.read_dual_action()?,
-        Kind::QuickMacro => return Err("퀵 매크로는 플래시에 있지 않습니다.".into()),
-    })
 }
 
 /// 지금 내용과 새 내용이 어디가 다른지 한 줄로 알려 준다. 매크로의 내용은 보여 주지 않는다.
@@ -1133,64 +1021,36 @@ fn upload_flash(options: &Options, kind: Kind, path: &str) -> AnyResult<()> {
 
     // 파일은 기판에 맞는 주소와 길이일 때만 읽힌다.
     let file = load_from_file(path, kind, layout)?;
-    let current = read_flash_region(&keyboard, &layout, kind)?;
-    // 듀얼 액션 파일은 48바이트이고 영역은 128바이트다. 파일에 없는 뒷부분은 지금 값을 그대로 둔다.
-    let mut wanted = current.clone();
-    wanted[..file.data.len()].copy_from_slice(&file.data);
+    let job = FlashJob::prepare(&entry, &keyboard, layout, region, &file.data)?;
+    drop(keyboard);
+    println!("{}", describe_difference(kind, &job.current, &job.wanted));
+    println!("바뀌는 페이지: {}/{}", job.plan.changed.len(), job.plan.pages.len());
 
-    let plan = FlashPlan::new::<bm_hid::HidError>(region.address(&layout), &current, &wanted)?;
-    println!("{}", describe_difference(kind, &current, &wanted));
-    println!("바뀌는 페이지: {}/{}", plan.changed.len(), plan.pages.len());
-
-    let pages = plan.pages_to_write(options.all_pages);
-    if pages.is_empty() {
+    if job.is_unchanged() && !options.all_pages {
         println!("키보드의 {} 이(가) 이미 파일과 같습니다. 쓰지 않았습니다.", kind.name());
         return Ok(());
-    }
-    for page in &pages {
-        bootloader::check_page::<bm_hid::HidError>(&layout, page)?;
     }
     if !options.yes {
         println!("아직 쓰지 않았습니다. 올리면 키보드가 잠시 꺼졌다가 부트로더로 켜지고, 다 쓴 뒤 다시 켜집니다.");
         println!("올리려면 --yes 를 붙여 다시 실행하세요.");
         return Ok(());
     }
-    if !bootloaders()?.is_empty() {
-        return Err("이미 부트로더 상태인 키보드가 있습니다. bm bootloader leave 로 먼저 되돌리세요.".into());
-    }
 
-    // 키보드가 응답하기 전에 재시작하면 실패로 돌아온다. 부트로더가 나타나는지로 판단한다.
-    let _ = keyboard.enter_bootloader();
-    drop(keyboard);
-    println!("부트로더를 기다립니다...");
-    let started = Instant::now();
-    let boot = wait_for_bootloader()?;
-    println!("부트로더가 {:.1}초 만에 나타났습니다.", started.elapsed().as_secs_f32());
-
-    println!("플래시에 씁니다. {}페이지", pages.len());
-    if let Err(error) = boot.write_pages(&layout, &pages, |_, _| {}) {
-        return Err(format!("{error}\n{STILL_IN_BOOTLOADER}").into());
-    }
-    let last = pages.last().expect("위에서 비어 있지 않은 것을 확인했다");
-    // 키보드가 응답하기 전에 재시작하면 실패로 돌아온다. 키보드가 돌아오는지로 판단한다.
-    let left = boot.leave_after(last);
-    drop(boot);
-
-    println!("키보드가 다시 켜지기를 기다립니다...");
-    let started = Instant::now();
-    let keyboard = wait_for_keyboard(&entry.path)?;
-    println!("키보드가 {:.1}초 만에 돌아왔습니다.", started.elapsed().as_secs_f32());
-    if let Err(error) = left {
-        println!("참고: 펌웨어로 돌아가라는 요청은 실패로 돌아왔습니다 ({error}). 키보드가 먼저 재시작하면 생기는 일입니다.");
-    }
-    let after = read_flash_region(&keyboard, &layout, kind)?;
-    if after != wanted {
-        return Err(format!(
-            "썼지만 키보드에서 다시 읽은 내용이 파일과 다릅니다. {} 같은 upload 명령을 다시 실행하세요.",
-            describe_difference(kind, &after, &wanted).replace("바뀌는", "아직 다른")
-        )
-        .into());
-    }
+    bm_ops::run_flash(&job, options.all_pages, &mut |step| match step {
+        Step::WaitingForBootloader => println!("부트로더를 기다립니다..."),
+        Step::BootloaderAppeared { after } => {
+            println!("부트로더가 {:.1}초 만에 나타났습니다.", after.as_secs_f32())
+        }
+        Step::Writing { pages } => println!("플래시에 씁니다. {pages}페이지"),
+        Step::PageWritten { .. } => {}
+        Step::WaitingForKeyboard => println!("키보드가 다시 켜지기를 기다립니다..."),
+        Step::KeyboardReturned { after } => {
+            println!("키보드가 {:.1}초 만에 돌아왔습니다.", after.as_secs_f32())
+        }
+        Step::LeaveRequestFailed { reason } => println!(
+            "참고: 펌웨어로 돌아가라는 요청은 실패로 돌아왔습니다 ({reason}). 키보드가 먼저 재시작하면 생기는 일입니다."
+        ),
+    })?;
     println!(
         "{} 을(를) 올렸습니다. 키보드에서 다시 읽어 파일과 같은지 확인했습니다.",
         kind.name()

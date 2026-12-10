@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bm-core", "crates/bm-hid", "crates/bm-cli"]
+members = ["crates/bm-core", "crates/bm-hid", "crates/bm-ops", "crates/bm-cli", "crates/bm-gui"]
 
 [workspace.package]
 version = "0.1.0"

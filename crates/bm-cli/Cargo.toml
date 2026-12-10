@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 bm-core = { path = "../bm-core" }
 bm-hid = { path = "../bm-hid" }
+bm-ops = { path = "../bm-ops" }

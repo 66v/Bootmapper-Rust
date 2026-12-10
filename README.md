@@ -9,18 +9,45 @@ ps2avrGB 키보드 펌웨어([ps2avrU](https://github.com/showjean/ps2avrU))용 
 |---|---|
 | `crates/bm-core` | 펌웨어와 주고받는 값의 뜻과 형식, 기판별 크기와 주소, 키 번호 표, 매크로 해석, 저장 파일 읽기와 쓰기, 키보드에서 읽고 키보드에 쓰는 순서. 장치에 접근하지 않아 키보드 없이 시험할 수 있습니다. |
 | `crates/bm-hid` | HID Feature 리포트 통신. 지금은 Windows만 지원합니다. |
+| `crates/bm-ops` | 키보드를 찾고, 읽고, 쓰는 일의 순서. 부트로더로 넘기고 기다렸다가 쓰고 확인하는 것처럼 여러 단계인 일을 맡습니다. 명령줄 도구와 화면 프로그램이 함께 씁니다. |
 | `crates/bm-cli` | 명령줄 도구 `bm`. |
+| `crates/bm-gui` | 화면 프로그램 `bootmapper`. |
+| `tools/dlltool-shim` | Windows GNU 툴체인으로 빌드할 때만 쓰는 보조 프로그램. 아래 "빌드와 실행"에 설명이 있습니다. |
 
 ## 빌드와 실행
 
-Rust 1.75 이상이 필요합니다. Windows에서는 GNU 툴체인(`x86_64-pc-windows-gnu`)으로 빌드할 수 있어 Visual Studio가 필요하지 않습니다.
+명령줄 도구까지는 Rust 1.75 이상, 화면 프로그램은 Rust 1.95 이상이 필요합니다. Windows에서는 GNU 툴체인(`x86_64-pc-windows-gnu`)으로 빌드할 수 있어 Visual Studio가 필요하지 않습니다.
+
+Windows GNU 툴체인에서는 `build-gnu.cmd`로 빌드합니다.
 
 ```
-cargo build
-cargo test
-cargo run -p bm-cli -- list
-cargo run -p bm-cli -- info
+build-gnu.cmd
+target\release\bootmapper.exe
+target\release\bm.exe list
 ```
+
+화면 프로그램이 쓰는 라이브러리들은 빌드할 때 `dlltool.exe`가 필요합니다. rustup이 함께 주는 `dlltool.exe`는 GNU 어셈블러가 있어야 동작하는데, 어셈블러는 함께 주지 않습니다. `build-gnu.cmd`는 같은 일을 하는 작은 프로그램(`tools/dlltool-shim`)을 먼저 빌드하고, 빌드하는 동안만 그것을 쓰게 합니다. 따로 깔 것은 없고 PATH도 바꾸지 않습니다.
+
+MSVC 툴체인이나 다른 OS에서는 보조 프로그램 없이 `cargo build --release`로 빌드합니다. 명령줄 도구만 필요하면 어느 툴체인에서든 아래처럼 빌드합니다.
+
+```
+cargo build --release -p bm-cli
+cargo test
+```
+
+## 화면 프로그램
+
+`bootmapper`를 실행하면 연결된 키보드를 찾아 설정을 읽습니다. 지금은 옵션과 키맵 두 탭이 있습니다. 듀얼 액션과 매크로는 아직 명령줄 도구로만 다룹니다.
+
+- **옵션 탭**: 값을 바꾸면 곧바로 키보드에 씁니다. 고르는 칸과 체크 칸은 바꾸는 즉시, 막대는 손을 뗐을 때 씁니다. 색은 옆의 "적용"을 눌렀을 때 씁니다.
+- **키맵 탭**: 왼쪽 표에서 칸을 고르고 오른쪽에서 그 칸에 넣을 키를 고릅니다. 고친 칸은 색으로 표시됩니다. "키보드에 올리기"를 누르기 전까지는 키보드에 쓰지 않습니다. 파일 열기와 저장은 명령줄 도구와 같은 형식(`.hex`, `.json`)을 씁니다.
+- **키보드와의 통신은 화면과 다른 스레드에서 합니다.** 올리는 동안에도 창이 멈추지 않고, 진행 상황이 위쪽에 나옵니다. 시킨 일은 순서대로 모두 하고, 끝나면 결과가 아래쪽에 한 줄로 남습니다.
+- **고친 키맵은 함부로 지우지 않습니다.** 올리지 않은 내용이 있을 때 다른 키보드를 고르면 먼저 확인을 받습니다. 올리다가 멈춰 키보드가 부트로더 상태로 남으면 위쪽에 "펌웨어로 되돌리기"가 나오고, 되돌린 뒤 고치던 내용을 다시 올릴 수 있습니다.
+- **한글 글꼴은 OS에 깔린 것을 씁니다.** Windows에서는 맑은 고딕입니다.
+
+개발할 때 화면을 그림 파일로 저장해 확인하는 방법은 `crates/bm-gui/src/screenshot.rs`의 설명에 있습니다.
+
+## 명령줄 도구
 
 | 명령 | 하는 일 |
 |---|---|
