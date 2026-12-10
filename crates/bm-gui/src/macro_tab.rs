@@ -25,6 +25,7 @@ use eframe::egui;
 
 use crate::buffer::Edited;
 use crate::common::{self, Notes, FLASH_WARNING};
+use crate::holds::{self, Edge};
 use crate::picker;
 use crate::worker::{Job, Loaded};
 
@@ -394,7 +395,7 @@ impl MacroTab {
             }
             ui.separator();
             let has_edits = !changed.is_empty() || self.row_error.is_some();
-            if ui.add_enabled(has_edits, egui::Button::new("고친 것 버리기")).clicked() {
+            if ui.add_enabled(has_edits, egui::Button::new("고친 것 모두 버리기")).clicked() {
                 self.buffer.discard();
                 self.reload_rows();
             }
@@ -527,13 +528,33 @@ impl MacroTab {
             }
         });
         ui.add_space(4.0);
+        let edges: Vec<Edge> = decoded
+            .items
+            .iter()
+            .map(|item| match *item {
+                Item::Press(key) => Edge::Press(key),
+                Item::Release(key) => Edge::Release(key),
+                _ => Edge::Other,
+            })
+            .collect();
+        let map = holds::build(&edges);
+        let row_colors = map.tints.clone();
+        let edge_text = |text: &str, row: usize| match map.edge_colors[row] {
+            Some(color) => egui::RichText::new(text).color(color).strong(),
+            None => egui::RichText::new(text),
+        };
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if decoded.items.is_empty() {
                 ui.weak("비어 있습니다.");
             }
-            egui::Grid::new("quick-items-grid").num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+            let grid = egui::Grid::new("quick-items-grid")
+                .num_columns(4)
+                .spacing([16.0, 4.0])
+                .with_row_color(move |row, _| row_colors.get(row).copied().flatten());
+            grid.show(ui, |ui| {
                 for (index, item) in decoded.items.iter().enumerate() {
                     ui.weak(format!("{}", index + 1));
+                    holds::paint_lanes(ui, &map, index);
                     match *item {
                         Item::Tap(key) => {
                             ui.label(keys::label(key));
@@ -541,11 +562,11 @@ impl MacroTab {
                         }
                         Item::Press(key) => {
                             ui.label(keys::label(key));
-                            ui.label("누름");
+                            ui.label(edge_text("누름", index));
                         }
                         Item::Release(key) => {
                             ui.label(keys::label(key));
-                            ui.label("뗌");
+                            ui.label(edge_text("뗌", index));
                         }
                         Item::Wait(_) => {
                             let ms = item.wait_ms().unwrap_or(0);
@@ -619,14 +640,33 @@ impl MacroTab {
         let mut clicked_row = None;
         let mut cycled_row = None;
         let mut delay_changed = false;
+        let edges: Vec<Edge> = self
+            .rows
+            .iter()
+            .map(|action| match *action {
+                Action::Press { key, .. } => Edge::Press(key),
+                Action::Release { key, .. } => Edge::Release(key),
+                Action::Tap { .. } => Edge::Other,
+            })
+            .collect();
+        let map = holds::build(&edges);
+        let has_header = with_delay && !self.rows.is_empty();
+        // 표의 줄 번호에는 머리 줄이 들어 있으므로 그만큼 밀어서 맞춘다.
+        let row_colors: Vec<Option<egui::Color32>> =
+            std::iter::repeat_n(None, usize::from(has_header)).chain(map.tints.iter().copied()).collect();
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if self.rows.is_empty() {
                 ui.weak("비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.");
             } else {
                 ui.weak("키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.");
             }
-            egui::Grid::new("macro-rows-grid").num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
-                if with_delay && !self.rows.is_empty() {
+            let grid = egui::Grid::new("macro-rows-grid")
+                .num_columns(5)
+                .spacing([16.0, 4.0])
+                .with_row_color(move |row, _| row_colors.get(row).copied().flatten());
+            grid.show(ui, |ui| {
+                if has_header {
+                    ui.label("");
                     ui.label("");
                     ui.label("");
                     ui.label("");
@@ -635,13 +675,18 @@ impl MacroTab {
                 }
                 for (index, action) in self.rows.iter_mut().enumerate() {
                     ui.weak(format!("{}", index + 1));
+                    holds::paint_lanes(ui, &map, index);
                     let is_selected = self.selected_row == Some(index);
                     if ui.selectable_label(is_selected, keys::label(action_key(action))).clicked() {
                         clicked_row = Some(index);
                     }
                     // 눌렀다 뗌은 글자 없이 비워 두지만, 같은 자리를 눌러 바꿀 수 있다.
-                    // 테두리는 마우스를 올렸을 때만 보인다.
-                    let kind = egui::Button::new(action_kind(action))
+                    // 테두리는 마우스를 올렸을 때만 보인다. 누름과 뗌은 그 키의 막대 색으로 쓴다.
+                    let mut text = egui::RichText::new(action_kind(action));
+                    if let Some(color) = map.edge_colors[index] {
+                        text = text.color(color).strong();
+                    }
+                    let kind = egui::Button::new(text)
                         .frame_when_inactive(false)
                         .min_size(egui::vec2(ACTION_CELL_WIDTH, 0.0));
                     if ui.add(kind).on_hover_text("누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다").clicked() {

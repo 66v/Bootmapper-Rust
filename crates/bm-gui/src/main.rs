@@ -10,6 +10,7 @@ mod buffer;
 mod common;
 mod dual_tab;
 mod fonts;
+mod holds;
 mod keymap_tab;
 mod macro_tab;
 mod options_tab;

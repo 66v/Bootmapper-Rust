@@ -10,6 +10,11 @@
 pub const LSHIFT: u8 = 104;
 /// 펌웨어가 매크로에서 키로 다루는 번호의 상한(이 값은 빠진다). (`keymap.h` 의 `KEY_MAX`)
 pub const KEY_MAX: u8 = 189;
+/// 퀵 매크로 녹화를 시작하고 끝내는 키 "Qck Macro". (`keymap.h` 의 `KEY_QUICK_MACRO`)
+pub const QUICK_MACRO_RECORD: u8 = 242;
+/// 퀵 매크로를 녹화하는 동안 누를 때마다 0.5초 쉼을 더하는 키 "Qck Macro Delay".
+/// 펌웨어 1.6.0 부터 있다. (`keymap.h` 의 `KEY_QUICK_DELAY`)
+pub const QUICK_MACRO_DELAY: u8 = 240;
 
 /// 번호가 속한 묶음. 펌웨어가 번호 범위로 동작을 가르는 것과 같은 기준이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

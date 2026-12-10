@@ -79,6 +79,15 @@ impl DualTab {
         }
     }
 
+    /// 쌍 하나를 키보드에 있는 값으로 되돌린다. 다른 쌍은 그대로 둔다.
+    fn revert_pair(&mut self, pair: usize) {
+        let range = pair * 2..pair * 2 + 2;
+        if range.end <= self.buffer.edited.len() && range.end <= self.buffer.device.len() {
+            let on_keyboard = self.buffer.device[range.clone()].to_vec();
+            self.buffer.edited[range].copy_from_slice(&on_keyboard);
+        }
+    }
+
     /// 올릴 내용. 파일과 같은 48바이트다.
     pub fn upload_job(&self, path: &str) -> Job {
         Job::UploadFlash { path: path.to_string(), region: Region::DualAction, data: self.pairs().to_vec() }
@@ -138,7 +147,7 @@ impl DualTab {
                 self.save_file(&layout, notes);
             }
             ui.separator();
-            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 버리기")).clicked() {
+            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 모두 버리기")).clicked() {
                 self.buffer.discard();
             }
             let upload = egui::Button::new(format!("키보드에 올리기 ({changed}쌍)"));
@@ -179,11 +188,16 @@ impl DualTab {
                         self.buffer.edited[at + 1] = alone;
                     }
 
-                    match (is_empty(compound), is_empty(alone)) {
-                        (true, true) => ui.weak("비어 있음"),
-                        (false, false) => ui.label("씀"),
-                        _ => ui.colored_label(changed_color, "한쪽만 있어서 동작하지 않습니다"),
-                    };
+                    ui.horizontal(|ui| {
+                        match (is_empty(compound), is_empty(alone)) {
+                            (true, true) => ui.weak("비어 있음"),
+                            (false, false) => ui.label("씀"),
+                            _ => ui.colored_label(changed_color, "한쪽만 있어서 동작하지 않습니다"),
+                        };
+                        if is_changed && ui.small_button("이 쌍 되돌리기").clicked() {
+                            self.revert_pair(pair);
+                        }
+                    });
                     ui.end_row();
                 }
             });
@@ -237,5 +251,19 @@ mod tests {
             }
             _ => panic!("듀얼 액션을 올리는 일이어야 한다"),
         }
+    }
+
+    #[test]
+    fn reverting_one_pair_keeps_the_other_edits() {
+        let mut tab = DualTab::default();
+        tab.set_device(None, Some(vec![0xFF; 128]));
+        tab.demo_edit(0, 103, 4);
+        tab.demo_edit(5, 104, 5);
+
+        tab.revert_pair(0);
+
+        assert_eq!(tab.buffer.edited[..2], [0xFF, 0xFF]);
+        assert_eq!(tab.buffer.edited[10..12], [104, 5]);
+        assert_eq!(tab.buffer.changed_chunks(2), [5]);
     }
 }
