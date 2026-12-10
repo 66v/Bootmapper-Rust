@@ -52,8 +52,9 @@ pub fn show(
     groups.sort_by_key(|(order, _, _)| *order);
 
     let mut picked = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        egui::ScrollArea::vertical().id_salt("key-picker").auto_shrink(false).show(ui, |ui| {
+    // 스크롤은 키를 고를 수 없을 때도 되게 한다. 목록 아래쪽을 미리 볼 수 있어야 한다.
+    egui::ScrollArea::vertical().id_salt("key-picker").auto_shrink(false).show(ui, |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
             if let Some(label) = none_label {
                 if wanted.is_empty() && ui.button(label).clicked() {
                     picked = Some(0);

@@ -56,6 +56,11 @@ pub struct App {
 impl App {
     pub fn new(creation: &eframe::CreationContext<'_>) -> Self {
         crate::fonts::install(&creation.egui_ctx);
+        // 스크롤 막대를 늘 보이게 한다. 기본값은 마우스를 올려야 가는 막대가 나타나서,
+        // 창이 작을 때 목록 아래에 더 있다는 것을 알기 어렵다.
+        creation.egui_ctx.all_styles_mut(|style| {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+        });
         let mut worker = Worker::start(creation.egui_ctx.clone());
         worker.submit(Job::Refresh);
 
