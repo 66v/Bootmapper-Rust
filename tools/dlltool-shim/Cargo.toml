@@ -1,0 +1,13 @@
+[package]
+name = "dlltool-shim"
+description = "Stand-in for dlltool.exe on the Windows GNU toolchain. Uses the bundled rust-lld."
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 이 프로그램은 워크스페이스에 넣지 않는다. 워크스페이스를 빌드하기 전에 따로 한 번 빌드한다.
+[workspace]
+
+[[bin]]
+name = "dlltool"
+path = "src/main.rs"

@@ -1,0 +1,10 @@
+[package]
+name = "bm-ops"
+description = "Device operations shared by the command line tool and the GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bm-core = { path = "../bm-core" }
+bm-hid = { path = "../bm-hid" }
