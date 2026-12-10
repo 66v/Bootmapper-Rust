@@ -17,6 +17,16 @@ const CELL_SIZE: egui::Vec2 = egui::vec2(86.0, 26.0);
 /// 오른쪽 키 목록의 너비.
 const PICKER_WIDTH: f32 = 330.0;
 
+/// 표의 칸에 적을 키 이름. 칸이 좁아 끝이 잘리면 뜻을 알 수 없는 이름만 줄여 쓴다.
+/// 오른쪽 키 목록과 마우스를 올렸을 때 나오는 설명에는 원래 이름을 쓴다.
+fn cell_label(index: u8) -> String {
+    match index {
+        // "Qck Macro Delay" 는 "Qck Mac…" 로 잘려 쉼 키인지 알 수 없다.
+        keys::QUICK_MACRO_DELAY => "Q.M.Delay".to_string(),
+        _ => keys::label(index),
+    }
+}
+
 #[derive(Default)]
 pub struct KeymapTab {
     layout: Option<BoardLayout>,
@@ -217,7 +227,7 @@ impl KeymapTab {
                     for column in 0..COLUMNS {
                         let cell = layout.key_offset(row, column);
                         let index = self.edited[layer_start + cell];
-                        let text = if index == 0 { "·".to_string() } else { keys::label(index) };
+                        let text = if index == 0 { "·".to_string() } else { cell_label(index) };
                         let is_selected = self.selected == Some(cell);
                         let mut button =
                             egui::Button::new(text).min_size(CELL_SIZE).truncate().selected(is_selected);
@@ -227,8 +237,9 @@ impl KeymapTab {
                         if is_selected {
                             button = button.stroke(selected_stroke);
                         }
+                        let full_name = if index == 0 { "없음".to_string() } else { keys::label(index) };
                         let response = ui.add_sized(CELL_SIZE, button).on_hover_text(format!(
-                            "행 {row}, 열 {column} · 키 번호 {index}"
+                            "{full_name}\n행 {row}, 열 {column} · 키 번호 {index}"
                         ));
                         if response.clicked() {
                             // 고른 칸을 다시 누르면 고르기를 푼다.
@@ -322,6 +333,13 @@ mod tests {
         tab.set_device(Some(layout()), Some(uploaded));
 
         assert_eq!(tab.changed_cells(), 0);
+    }
+
+    #[test]
+    fn the_delay_key_is_shortened_only_in_the_table() {
+        assert_eq!(cell_label(keys::QUICK_MACRO_DELAY), "Q.M.Delay");
+        assert_eq!(keys::label(keys::QUICK_MACRO_DELAY), "Qck Macro Delay");
+        assert_eq!(cell_label(keys::QUICK_MACRO_RECORD), "Qck Macro");
     }
 
     #[test]
