@@ -12,7 +12,9 @@
 //!
 //! - 1–188: 키. 조합 키(Ctrl·Shift·Alt·GUI)는 처음 나오면 누름, 다시 나오면 뗌이다.
 //!   그 밖의 키는 한 바이트가 눌렀다 뗌이다.
-//! - `DELAY_FIRST`–`DELAY_LAST`(0xC0–0xEA): 쉼. 0.5초 단위로 1–43개.
+//! - `DELAY_FIRST`–`DELAY_LAST`(0xC0–0xEA): 쉼. 0.5초 단위로 1–43개(21.5초까지).
+//!   펌웨어는 21.5초가 넘으면 쉼 바이트를 하나 더 쓴다. 이어진 쉼 바이트는 차례로 모두 쉬므로,
+//!   쉼 키를 누른 만큼 쉰다. 여기서는 이어진 쉼을 합쳐 한 항목으로 푼다.
 //! - `NEXT`(0xFE): 다음 칸에서 이어진다. 다음 칸의 머리표가 `HEAD_CONTINUE` 일 때만 이어 재생한다.
 //! - 0, 255: 끝. 칸을 다 채웠으면 끝 표시 없이 끝난다.
 
@@ -69,8 +71,8 @@ pub enum Item {
     Press(u8),
     /// 조합 키를 뗀다.
     Release(u8),
-    /// 0.5초 단위로 쉰다.
-    Wait(u8),
+    /// 0.5초 단위로 쉰다. 이어진 쉼 바이트는 합친 값이다.
+    Wait(u16),
 }
 
 impl Item {
@@ -141,7 +143,13 @@ fn decode_slot_with_held(slot: &[u8], mut held: Vec<u8>) -> Option<Slot> {
                 decoded.used_bytes += 1;
                 break;
             }
-            DELAY_FIRST..=DELAY_LAST => decoded.items.push(Item::Wait(byte - DELAY_FIRST + 1)),
+            DELAY_FIRST..=DELAY_LAST => {
+                let count = u16::from(byte - DELAY_FIRST + 1);
+                match decoded.items.last_mut() {
+                    Some(Item::Wait(total)) => *total = total.saturating_add(count),
+                    _ => decoded.items.push(Item::Wait(count)),
+                }
+            }
             key if key < keys::KEY_MAX && keys::kind(key) == KeyKind::Modifier => {
                 match held.iter().position(|&down| down == key) {
                     Some(position) => {
@@ -211,7 +219,8 @@ pub fn to_steps(items: &[Item]) -> Vec<MacroStep> {
             Item::Release(key) => steps.push(MacroStep::release(key)),
             Item::Wait(count) => {
                 if let Some(last) = steps.last_mut() {
-                    last.delay = last.delay.saturating_add(count.saturating_mul(5));
+                    let tenths = u8::try_from(count.saturating_mul(5)).unwrap_or(u8::MAX);
+                    last.delay = last.delay.saturating_add(tenths);
                 }
             }
         }
@@ -248,13 +257,13 @@ mod tests {
 
         assert_eq!(
             decoded.items,
-            [Item::Press(LSHIFT), Item::Tap(A), Item::Release(LSHIFT), Item::Wait(1), Item::Wait(3), Item::Tap(B)]
+            [Item::Press(LSHIFT), Item::Tap(A), Item::Release(LSHIFT), Item::Wait(4), Item::Tap(B)]
         );
         assert_eq!(decoded.used_bytes, 7);
         assert!(!decoded.continues);
         assert!(decoded.held_at_end.is_empty());
         let labels: Vec<String> = decoded.items.iter().map(Item::to_string).collect();
-        assert_eq!(labels, ["LShift [down]", "A", "LShift [up]", "wait 0.5s", "wait 1.5s", "B"]);
+        assert_eq!(labels, ["LShift [down]", "A", "LShift [up]", "wait 2.0s", "B"]);
     }
 
     #[test]
@@ -263,6 +272,16 @@ mod tests {
 
         assert_eq!(decoded.items, [Item::Wait(43)]);
         assert_eq!(decoded.items[0].wait_ms(), Some(21_500));
+    }
+
+    #[test]
+    fn waits_longer_than_one_byte_add_up() {
+        // 쉼 키를 100번 누르면 펌웨어는 43 + 43 + 14 개의 쉼 바이트 셋을 쓴다. 모두 50초다.
+        let decoded = decode_slot(&slot(&[HEAD_START, A, DELAY_LAST, DELAY_LAST, DELAY_FIRST + 13, B])).unwrap();
+
+        assert_eq!(decoded.items, [Item::Tap(A), Item::Wait(100), Item::Tap(B)]);
+        assert_eq!(decoded.items[1].wait_ms(), Some(50_000));
+        assert_eq!(decoded.items[1].to_string(), "wait 50.0s");
     }
 
     #[test]

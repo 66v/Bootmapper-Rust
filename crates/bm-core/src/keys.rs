@@ -84,7 +84,7 @@ const NAMES: &[(u8, &str)] = &[
     (226, "Dual Act13"), (227, "Dual Act14"), (228, "Dual Act15"), (229, "Dual Act16"),
     (230, "Dual Act17"), (231, "Dual Act18"), (232, "Dual Act19"), (233, "Dual Act20"),
     (234, "Dual Act21"), (235, "Dual Act22"), (236, "Dual Act23"), (237, "Dual Act24"),
-    (240, "Qck Delay"), (241, "RGB mode"), (242, "Qck Macro"), (243, "LOCK WIN"), (244, "LOCK KEY"),
+    (240, "Qck Macro Delay"), (241, "RGB mode"), (242, "Qck Macro"), (243, "LOCK WIN"), (244, "LOCK KEY"),
     (245, "LED on/off"), (246, "FN3"), (247, "toggle FN3"), (248, "FN2"), (249, "LED BR DN"),
     (250, "LED BR UP"), (251, "Nor"), (252, "toggle FN2"), (253, "LED mode"), (254, "FN"),
 ];
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(kind(237), KeyKind::DualAction(23));
         assert_eq!(kind(176), KeyKind::EscTilde);
         assert_eq!(kind(240), KeyKind::Function);
-        assert_eq!(name(240), Some("Qck Delay"));
+        assert_eq!(name(240), Some("Qck Macro Delay"));
         assert!(!is_macro_key(240));
         assert!(is_modifier(103) && is_modifier(110) && !is_modifier(102) && !is_modifier(111));
         assert!(is_macro_key(4) && is_macro_key(142) && !is_macro_key(189) && !is_macro_key(0));
