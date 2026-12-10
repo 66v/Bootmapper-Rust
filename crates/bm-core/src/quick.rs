@@ -35,7 +35,7 @@ pub const DELAY_UNIT_MS: u32 = 500;
 pub const FIRST_FIRMWARE: (u8, u8, u8) = (1, 6, 0);
 
 /// 녹화 중에 누를 때마다 0.5초 쉼을 더하는 키의 번호. (`keymap.h` 의 `KEY_QUICK_DELAY`)
-pub const KEY_DELAY: u8 = 240;
+pub const KEY_DELAY: u8 = keys::QUICK_MACRO_DELAY;
 
 /// 칸의 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

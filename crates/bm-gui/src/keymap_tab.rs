@@ -49,6 +49,13 @@ impl KeymapTab {
         &self.edited
     }
 
+    /// 칸 하나(키맵 전체에서의 위치)를 키보드에 있는 값으로 되돌린다. 다른 칸은 그대로 둔다.
+    fn revert_cell(&mut self, at: usize) {
+        if let (Some(slot), Some(&on_keyboard)) = (self.edited.get_mut(at), self.device.get(at)) {
+            *slot = on_keyboard;
+        }
+    }
+
     /// 개발용. 칸 하나를 고른 것처럼 만들고 값을 넣는다. (`screenshot` 모듈 참고)
     pub fn demo_edit(&mut self, layer: usize, cell: usize, key: u8, confirm: bool) {
         let Some(layout) = self.layout else {
@@ -151,7 +158,7 @@ impl KeymapTab {
                 self.save_file(&layout, notes);
             }
             ui.separator();
-            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 버리기")).clicked() {
+            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 모두 버리기")).clicked() {
                 self.edited = self.device.clone();
             }
             let upload = egui::Button::new(format!("키보드에 올리기 ({changed}칸)"));
@@ -194,6 +201,9 @@ impl KeymapTab {
     /// 행 × 열 표. 칸을 누르면 고른다.
     fn table(&mut self, ui: &mut egui::Ui, layout: &BoardLayout, layer_start: usize) {
         let changed_fill = ui.visuals().warn_fg_color.gamma_multiply(0.35);
+        // 고른 칸은 고친 칸이어도 알아보도록 굵은 테두리를 두른다. 고친 칸의 색이 고른 칸의
+        // 색을 덮어서, 고친 칸을 다시 골랐는지 알 수 없었다.
+        let selected_stroke = egui::Stroke::new(2.5, ui.visuals().selection.stroke.color);
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("matrix").spacing([4.0, 4.0]).show(ui, |ui| {
                 ui.label("");
@@ -208,18 +218,21 @@ impl KeymapTab {
                         let cell = layout.key_offset(row, column);
                         let index = self.edited[layer_start + cell];
                         let text = if index == 0 { "·".to_string() } else { keys::label(index) };
-                        let mut button = egui::Button::new(text)
-                            .min_size(CELL_SIZE)
-                            .truncate()
-                            .selected(self.selected == Some(cell));
+                        let is_selected = self.selected == Some(cell);
+                        let mut button =
+                            egui::Button::new(text).min_size(CELL_SIZE).truncate().selected(is_selected);
                         if index != self.device[layer_start + cell] {
                             button = button.fill(changed_fill);
+                        }
+                        if is_selected {
+                            button = button.stroke(selected_stroke);
                         }
                         let response = ui.add_sized(CELL_SIZE, button).on_hover_text(format!(
                             "행 {row}, 열 {column} · 키 번호 {index}"
                         ));
                         if response.clicked() {
-                            self.selected = Some(cell);
+                            // 고른 칸을 다시 누르면 고르기를 푼다.
+                            self.selected = if is_selected { None } else { Some(cell) };
                         }
                     }
                     ui.end_row();
@@ -232,14 +245,24 @@ impl KeymapTab {
     fn picker(&mut self, ui: &mut egui::Ui, layout: &BoardLayout, layer_start: usize) {
         match self.selected {
             Some(cell) => {
+                let name = |index: u8| if index == 0 { "없음".to_string() } else { keys::label(index) };
                 let index = self.edited[layer_start + cell];
-                let name = if index == 0 { "없음".to_string() } else { keys::label(index) };
                 ui.label(format!(
-                    "{} 레이어 · 행 {}, 열 {} · 지금 값: {name}",
+                    "{} 레이어 · 행 {}, 열 {} · 지금 값: {}",
                     LAYER_NAMES[self.layer],
                     cell / COLUMNS,
-                    cell % COLUMNS
+                    cell % COLUMNS,
+                    name(index)
                 ));
+                let on_keyboard = self.device[layer_start + cell];
+                if index != on_keyboard {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("고친 칸 · 키보드의 값: {}", name(on_keyboard)));
+                        if ui.button("이 칸 되돌리기").clicked() {
+                            self.revert_cell(layer_start + cell);
+                        }
+                    });
+                }
             }
             None => {
                 ui.label("왼쪽 표에서 바꿀 칸을 고르세요.");
@@ -299,6 +322,20 @@ mod tests {
         tab.set_device(Some(layout()), Some(uploaded));
 
         assert_eq!(tab.changed_cells(), 0);
+    }
+
+    #[test]
+    fn reverting_one_cell_keeps_the_other_edits() {
+        let mut tab = KeymapTab::default();
+        tab.set_device(Some(layout()), Some(vec![1; 480]));
+        tab.edited[5] = 9;
+        tab.edited[130] = 7;
+
+        tab.revert_cell(5);
+
+        assert_eq!(tab.edited[5], 1);
+        assert_eq!(tab.edited[130], 7);
+        assert_eq!(tab.changed_cells(), 1);
     }
 
     #[test]
