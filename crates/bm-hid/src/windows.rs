@@ -14,7 +14,8 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-    HidD_GetPreparsedData, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES,
+    HIDP_CAPS,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
@@ -105,6 +106,24 @@ impl Drop for Handle {
     }
 }
 
+/// 장치가 알려 주는 제품 이름. 읽지 못하면 빈 문자열을 돌려준다.
+fn product_string(handle: &Handle) -> String {
+    let mut buffer = [0u16; 127];
+    // SAFETY: buffer 는 호출이 끝날 때까지 살아 있고, 넘기는 크기는 buffer 의 바이트 수다.
+    let ok = unsafe {
+        HidD_GetProductString(
+            handle.0,
+            buffer.as_mut_ptr() as *mut c_void,
+            (buffer.len() * size_of::<u16>()) as u32,
+        )
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    let end = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+}
+
 /// 장치 경로 하나에서 ID 와 usage 를 읽는다. 열 수 없는 장치는 `None`.
 fn describe(path: &str) -> Option<DeviceEntry> {
     let handle = Handle::open_for_query(path).ok()?;
@@ -138,6 +157,7 @@ fn describe(path: &str) -> Option<DeviceEntry> {
         usage_page: caps.UsagePage,
         usage: caps.Usage,
         feature_report_len: caps.FeatureReportByteLength,
+        product: product_string(&handle),
     })
 }
 

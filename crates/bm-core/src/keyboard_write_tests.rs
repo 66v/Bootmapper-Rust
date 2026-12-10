@@ -12,7 +12,9 @@ use crate::protocol::{
 };
 use crate::sim::{Request, SimKeyboard};
 
-/// OS 가 쓰기를 그대로 내보내는 경우와, 가장 긴 리포트 길이까지 채워서 내보내는 경우.
+/// 쓰기가 그대로 나가는 경우와, 통로가 가장 긴 리포트 길이까지 뒤를 채워서 내보내는 경우.
+///
+/// 지금 통로는 뒤를 채우지 않는다. 그래도 채우는 통로를 만나도 결과가 같은지 함께 본다.
 fn both_wire_behaviours() -> [SimKeyboard; 2] {
     [SimKeyboard::new(), SimKeyboard::new().with_padding(BOOT_REPORT_SIZE, WRITE_PADDING)]
 }

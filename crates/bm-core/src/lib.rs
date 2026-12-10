@@ -4,6 +4,7 @@
 //! 어떤 순서로 보낼지를 정하는 일만 한다. 그래서 키보드 없이 시험할 수 있다.
 //! 실제 통신은 `bm-hid` 가 `transport::FeatureTransport` 를 구현해서 맡는다.
 
+pub mod bootloader;
 pub mod device_info;
 pub mod intel_hex;
 pub mod keyboard;
@@ -15,6 +16,8 @@ pub mod protocol;
 pub mod savefile;
 pub mod transport;
 
+#[cfg(test)]
+mod bootloader_write_tests;
 #[cfg(test)]
 mod keyboard_write_tests;
 #[cfg(test)]
