@@ -47,8 +47,12 @@ use bm_ops::{
 
 type AnyResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
+/// 이 프로그램의 버전. 워크스페이스의 `Cargo.toml` 에 적힌 값이다.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 const USAGE: &str = "\
 사용법:
+  bm version
   bm list
   bm keys
   bm [-d <번호>] info
@@ -149,6 +153,10 @@ struct Options {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw.as_slice(), [flag] if flag == "--version" || flag == "-V") {
+        println!("bm {VERSION}");
+        return ExitCode::SUCCESS;
+    }
     let (options, words) = match parse_options(&raw) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -159,6 +167,10 @@ fn main() -> ExitCode {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
 
     let result = match words.as_slice() {
+        ["version"] => {
+            println!("bm {VERSION}");
+            Ok(())
+        }
         ["list"] => list(),
         ["keys"] => print_keys(),
         ["info"] => info(&options),
@@ -176,7 +188,7 @@ fn main() -> ExitCode {
             Kind::parse(kind).and_then(|kind| upload(&options, kind, path))
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("bm {VERSION}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };

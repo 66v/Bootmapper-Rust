@@ -3,7 +3,9 @@ resolver = "2"
 members = ["crates/bm-core", "crates/bm-hid", "crates/bm-ops", "crates/bm-cli", "crates/bm-gui"]
 
 [workspace.package]
-version = "0.1.0"
+# 릴리스 버전. 바꿀 때는 CHANGELOG.md 에 그 버전의 항목을 함께 적는다.
+# 예전 Bootmapper Client 의 마지막 버전(v0.11.0)을 이어받아 1.0.0 부터 시작한다.
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.75"
 
