@@ -35,6 +35,25 @@ cargo build --release -p bm-cli
 cargo test
 ```
 
+## 릴리스
+
+`target\release`에는 빌드 중간 파일이 함께 있습니다. 실행에 필요한 것은 `bootmapper.exe`와 `bm.exe` 두 개뿐입니다. 둘 다 Windows에 들어 있는 DLL만 쓰므로 설치 없이 실행됩니다.
+
+배포할 파일은 `dist.cmd`로 만듭니다. 빌드한 뒤 실행 파일 두 개와 `README.md`, `CHANGELOG.md`를 버전이 붙은 폴더에 모으고, 같은 내용을 zip으로도 만듭니다. `dist` 폴더는 저장소에 넣지 않습니다.
+
+```
+dist.cmd
+dist\bootmapper-1.0.0-windows-x64\
+dist\bootmapper-1.0.0-windows-x64.zip
+```
+
+버전은 `Cargo.toml`의 `[workspace.package]`에 한 곳만 적습니다. 화면 프로그램은 오른쪽 아래 구석에, 명령줄 도구는 `bm version`으로 그 값을 보여 줍니다. 릴리스할 때는 다음 순서를 따릅니다.
+
+1. `Cargo.toml`의 버전을 올리고, `CHANGELOG.md` 맨 위에 그 버전의 항목을 적습니다.
+2. `cargo test`가 통과하는지 확인하고 커밋합니다.
+3. 그 커밋에 `v<버전>` 태그를 답니다. 예: `git tag -a v1.0.0 -m "Bootmapper 1.0.0"`
+4. `dist.cmd`로 배포 파일을 만듭니다.
+
 ## 화면 프로그램
 
 `bootmapper`를 실행하면 연결된 키보드를 찾아 설정을 읽습니다. 탭은 옵션, 키맵, 듀얼 액션, 커스텀 매크로, 퀵 매크로 다섯 개입니다.

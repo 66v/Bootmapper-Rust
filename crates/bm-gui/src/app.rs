@@ -279,16 +279,24 @@ impl App {
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
-        if self.status.is_empty() {
-            ui.weak("키보드에 쓴 결과가 여기에 나옵니다.");
-        }
-        for line in &self.status {
-            if line.is_error {
-                ui.colored_label(ui.visuals().error_fg_color, &line.text);
-            } else {
-                ui.label(&line.text);
-            }
-        }
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                if self.status.is_empty() {
+                    ui.weak("키보드에 쓴 결과가 여기에 나옵니다.");
+                }
+                for line in &self.status {
+                    if line.is_error {
+                        ui.colored_label(ui.visuals().error_fg_color, &line.text);
+                    } else {
+                        ui.label(&line.text);
+                    }
+                }
+            });
+            // 오른쪽 아래 구석에 프로그램 버전을 작게 둔다.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().weak());
+            });
+        });
     }
 }
 
