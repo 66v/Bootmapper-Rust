@@ -1,4 +1,6 @@
-# bootmapper-rs
+# Bootmapper-Rust
+
+괴수가면님의 Bootmapper 플래쉬 프로젝트를 Rust로 리뉴얼 했습니다.
 
 ps2avrGB 키보드 펌웨어([ps2avrU](https://github.com/showjean/ps2avrU))용 설정 프로그램을 Rust로 다시 만드는 프로젝트입니다.
 원래 클라이언트인 Bootmapper Client는 Adobe AIR(플래시)로 만들어져 더 이상 유지하기 어렵습니다.
