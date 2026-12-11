@@ -1,4 +1,4 @@
-//! 이 PC 에 남기는 프로그램 설정. 지금은 키보드마다 붙인 이름(닉네임)을 담는다.
+//! 이 PC 에 남기는 프로그램 설정. 키보드마다 붙인 이름(닉네임)과 화면 프로그램의 언어를 담는다.
 //!
 //! 파일은 `%APPDATA%\Bootmapper\settings.json` 이다. 환경 변수 `BM_SETTINGS` 에 경로를 주면
 //! 그 파일을 쓴다(시험과 개발용).
@@ -40,6 +40,7 @@ pub const NAME_MAX_CHARS: usize = 40;
 
 const FILE_VERSION: u64 = 1;
 const KEYBOARDS: &str = "keyboards";
+const LANGUAGE: &str = "language";
 
 /// 키보드 한 대를 설정 파일에서 찾는 열쇠.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +189,16 @@ impl Settings {
         fs::rename(&temporary, &path).map_err(|error| SettingsError::Io { path: path.clone(), error })
     }
 
+    /// 화면 프로그램의 언어(`"ko"`, `"en"`, `"ja"`). 고른 적이 없으면 없다.
+    pub fn language(&self) -> Option<&str> {
+        self.root.get(LANGUAGE)?.as_str().filter(|code| !code.is_empty())
+    }
+
+    /// 화면 프로그램의 언어를 정한다. 값이 맞는지는 부르는 쪽이 확인한다.
+    pub fn set_language(&mut self, code: &str) {
+        self.root.insert(LANGUAGE.into(), Value::from(code));
+    }
+
     /// 키보드에 붙인 이름.
     pub fn name(&self, key: &KeyboardKey) -> Option<&str> {
         self.root.get(KEYBOARDS)?.get(key.as_text())?.as_str().filter(|name| !name.is_empty())
@@ -297,6 +308,17 @@ mod tests {
         let loaded = Settings::load_from(&path).unwrap();
         assert_eq!(loaded.name(&KeyboardKey::Id("AA".into())), Some("넘패드"));
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_language_is_kept_next_to_the_names() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.language(), None);
+        settings.set_name(&KeyboardKey::Id("AA".into()), "넘패드").unwrap();
+        settings.set_language("ja");
+        let again = Settings::from_json(&settings.to_json()).unwrap();
+        assert_eq!(again.language(), Some("ja"));
+        assert_eq!(again.name(&KeyboardKey::Id("AA".into())), Some("넘패드"));
     }
 
     #[test]

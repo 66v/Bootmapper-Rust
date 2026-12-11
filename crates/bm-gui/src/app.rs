@@ -6,13 +6,14 @@ use eframe::egui;
 
 use crate::common::{self, Notes};
 use crate::dual_tab::DualTab;
+use crate::i18n::{self, tr, Lang};
 use crate::keymap_tab::KeymapTab;
 use crate::macro_tab::MacroTab;
 use crate::options_tab::OptionsTab;
 use crate::rename::{Outcome, RenameDialog};
 use crate::screenshot::{Demo, ScreenshotPlan};
 use bm_ops::settings::{display_label, Settings};
-use crate::worker::{DeviceRow, Event, Job, Loaded, Worker, REFRESH_NAME};
+use crate::worker::{DeviceRow, Event, Job, Loaded, Worker};
 
 /// 아래쪽에 남겨 두는 소식의 수.
 const STATUS_LINES: usize = 4;
@@ -69,6 +70,14 @@ impl App {
         creation.egui_ctx.all_styles_mut(|style| {
             style.spacing.scroll = egui::style::ScrollStyle::solid();
         });
+        let (settings, load_error) = match Settings::load() {
+            Ok(settings) => (settings, None),
+            Err(error) => (Settings::default(), Some(error.to_string())),
+        };
+        // 언어는 설정 파일에 고른 값이 있으면 그것을, 없으면 OS 의 표시 언어를 쓴다.
+        // 일하는 스레드가 첫 일의 이름을 만들기 전에 정해야 한다.
+        i18n::set_lang(settings.language().and_then(Lang::from_code).unwrap_or_else(i18n::system_lang));
+
         let mut worker = Worker::start(creation.egui_ctx.clone());
         worker.submit(Job::Refresh);
 
@@ -80,10 +89,13 @@ impl App {
             Some("qmacro") => Tab::QuickMacro,
             _ => Tab::Options,
         };
-        let (settings, settings_error) = match Settings::load() {
-            Ok(settings) => (settings, None),
-            Err(error) => (Settings::default(), Some(format!("설정 파일을 읽지 못해 이름을 저장할 수 없습니다. ({error})"))),
-        };
+        let settings_error = load_error.map(|error| {
+            tr!(
+                "설정 파일을 읽지 못해 이름과 언어를 저장할 수 없습니다. ({error})",
+                "Could not read the settings file, so names and the language cannot be saved. ({error})",
+                "設定ファイルを読み込めないため、名前と言語を保存できません。({error})"
+            )
+        });
         let mut app = App {
             worker,
             devices: Vec::new(),
@@ -108,6 +120,25 @@ impl App {
             app.say(error, true);
         }
         app
+    }
+
+    /// 화면 언어를 바꾸고 설정 파일에 저장한다. 설정 파일을 읽지 못했으면 저장하지 않는다.
+    fn change_language(&mut self, lang: Lang) {
+        i18n::set_lang(lang);
+        if self.settings_error.is_some() {
+            return;
+        }
+        self.settings.set_language(lang.code());
+        if let Err(error) = self.settings.save() {
+            self.say(
+                tr!(
+                    "언어를 저장하지 못했습니다: {error}",
+                    "Could not save the language: {error}",
+                    "言語を保存できませんでした: {error}"
+                ),
+                true,
+            );
+        }
     }
 
     /// 목록과 위쪽 줄에 보이는 키보드 이름.
@@ -174,7 +205,14 @@ impl App {
                 } else if self.selected.is_some() && self.has_edits() {
                     // 올리다가 멈춰 키보드가 부트로더 상태로 남았을 때도 여기로 온다.
                     // 고치던 내용을 지켜야 되돌린 뒤에 다시 올릴 수 있다.
-                    self.say("고른 키보드가 보이지 않습니다. 고치던 내용은 그대로 두었습니다.", true);
+                    self.say(
+                        tr!(
+                            "고른 키보드가 보이지 않습니다. 고치던 내용은 그대로 두었습니다.",
+                            "The selected keyboard is gone. Your unsent edits are kept.",
+                            "選んだキーボードが見つかりません。編集中の内容はそのまま残しました。"
+                        ),
+                        true,
+                    );
                 } else if let Some(first) = self.devices.first() {
                     self.select(first.path.clone());
                 } else {
@@ -199,18 +237,18 @@ impl App {
                 }
             }
             Event::Progress(text) => self.progress = Some(text),
-            Event::Finished { job, result } => {
+            Event::Finished { job, is_refresh, result } => {
                 self.progress = None;
                 match result {
                     Ok(text) => self.say(format!("{job}: {text}"), false),
                     Err(text) => {
-                        self.say(format!("{job} 실패: {text}"), true);
+                        self.say(tr!("{job} 실패: {text}", "{job} failed: {text}", "{job} 失敗: {text}"), true);
                         // 실패한 뒤에는 화면의 값이 키보드와 다를 수 있다. 읽은 값으로 되돌린다.
                         if let Some(loaded) = &self.loaded {
                             self.options.set_info(&loaded.info);
                         }
                         // 키보드가 사라졌거나 부트로더 상태로 남았는지 다시 본다.
-                        if job != REFRESH_NAME {
+                        if !is_refresh {
                             self.worker.submit(Job::Refresh);
                         }
                     }
@@ -265,18 +303,18 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let busy = self.worker.is_busy();
         ui.horizontal(|ui| {
-            ui.label("키보드");
+            ui.label(tr!("키보드", "Keyboard", "キーボード"));
             let selected_row =
                 self.selected.as_ref().and_then(|path| self.devices.iter().find(|row| &row.path == path));
             let current = selected_row
                 .map(|row| self.row_label(row))
-                .unwrap_or_else(|| "연결된 키보드가 없습니다".to_string());
+                .unwrap_or_else(|| tr!("연결된 키보드가 없습니다", "No keyboard connected", "キーボードが接続されていません"));
             let can_rename = selected_row.is_some_and(|row| row.key.is_some());
             let labels: Vec<String> = self.devices.iter().map(|row| self.row_label(row)).collect();
             let mut picked = None;
             let mut rename_clicked = false;
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("device").selected_text(current).width(300.0).show_ui(
+                egui::ComboBox::from_id_salt("device").selected_text(current).width(250.0).show_ui(
                     ui,
                     |ui| {
                         for (number, (row, label)) in self.devices.iter().zip(&labels).enumerate() {
@@ -288,12 +326,16 @@ impl App {
                         }
                     },
                 );
-                if ui.button("새로 고침").clicked() {
+                if ui.button(tr!("새로 고침", "Refresh", "再検索")).clicked() {
                     self.worker.submit(Job::Refresh);
                 }
                 rename_clicked = ui
-                    .add_enabled(can_rename, egui::Button::new("이름 붙이기"))
-                    .on_hover_text("고른 키보드에 이 PC 에서 쓸 이름을 붙입니다.")
+                    .add_enabled(can_rename, egui::Button::new(tr!("이름 붙이기", "Rename", "名前を付ける")))
+                    .on_hover_text(tr!(
+                        "고른 키보드에 이 PC 에서 쓸 이름을 붙입니다.",
+                        "Give the selected keyboard a name used on this PC.",
+                        "選んだキーボードに、この PC で使う名前を付けます。"
+                    ))
                     .clicked();
             });
             if rename_clicked {
@@ -308,16 +350,34 @@ impl App {
             }
 
             ui.separator();
-            ui.selectable_value(&mut self.tab, Tab::Options, "옵션");
-            ui.selectable_value(&mut self.tab, Tab::Keymap, "키맵");
-            ui.selectable_value(&mut self.tab, Tab::DualAction, "듀얼 액션");
-            ui.selectable_value(&mut self.tab, Tab::CustomMacro, "커스텀 매크로");
-            ui.selectable_value(&mut self.tab, Tab::QuickMacro, "퀵 매크로");
+            ui.selectable_value(&mut self.tab, Tab::Options, tr!("옵션", "Options", "オプション"));
+            ui.selectable_value(&mut self.tab, Tab::Keymap, tr!("키맵", "Keymap", "キーマップ"));
+            ui.selectable_value(&mut self.tab, Tab::DualAction, tr!("듀얼 액션", "Dual action", "デュアルアクション"));
+            ui.selectable_value(&mut self.tab, Tab::CustomMacro, tr!("커스텀 매크로", "Custom macro", "カスタムマクロ"));
+            ui.selectable_value(&mut self.tab, Tab::QuickMacro, tr!("퀵 매크로", "Quick macro", "クイックマクロ"));
 
             if busy {
                 ui.separator();
                 ui.spinner();
-                ui.label(self.progress.clone().unwrap_or_else(|| "키보드와 통신하고 있습니다.".into()));
+                ui.label(self.progress.clone().unwrap_or_else(|| {
+                    tr!("키보드와 통신하고 있습니다.", "Talking to the keyboard.", "キーボードと通信しています。")
+                }));
+            }
+
+            // 오른쪽 끝에 언어 고르기. 목록에는 각 언어를 그 언어로 적는다.
+            let mut chosen = None;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let current = i18n::lang();
+                egui::ComboBox::from_id_salt("language").selected_text(current.native_name()).width(84.0).show_ui(ui, |ui| {
+                    for lang in Lang::ALL {
+                        if ui.selectable_label(lang == current, lang.native_name()).clicked() && lang != current {
+                            chosen = Some(lang);
+                        }
+                    }
+                });
+            });
+            if let Some(lang) = chosen {
+                self.change_language(lang);
             }
         });
 
@@ -325,9 +385,16 @@ impl App {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "부트로더 상태로 남아 있는 키보드가 있습니다. 그 키보드로는 입력할 수 없습니다.",
+                    tr!(
+                        "부트로더 상태로 남아 있는 키보드가 있습니다. 그 키보드로는 입력할 수 없습니다.",
+                        "A keyboard is still in the bootloader. You cannot type with it.",
+                        "ブートローダーのままのキーボードがあります。そのキーボードでは入力できません。"
+                    ),
                 );
-                if ui.add_enabled(!busy, egui::Button::new("펌웨어로 되돌리기")).clicked() {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(tr!("펌웨어로 되돌리기", "Back to firmware", "ファームウェアに戻す")))
+                    .clicked()
+                {
                     self.worker.submit(Job::LeaveBootloader);
                     self.worker.submit(Job::Refresh);
                 }
@@ -339,7 +406,11 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 if self.status.is_empty() {
-                    ui.weak("키보드에 쓴 결과가 여기에 나옵니다.");
+                    ui.weak(tr!(
+                        "키보드에 쓴 결과가 여기에 나옵니다.",
+                        "Results of writing to the keyboard appear here.",
+                        "キーボードへの書き込み結果がここに表示されます。"
+                    ));
                 }
                 for line in &self.status {
                     if line.is_error {
@@ -380,10 +451,14 @@ impl eframe::App for App {
         let mut notes: Notes = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| match &self.loaded {
             None if self.selected.is_none() => {
-                ui.label("ps2avrGB 키보드를 연결하고 새로 고침을 누르세요.");
+                ui.label(tr!(
+                    "ps2avrGB 키보드를 연결하고 새로 고침을 누르세요.",
+                    "Connect a ps2avrGB keyboard and press Refresh.",
+                    "ps2avrGB キーボードを接続して「再検索」を押してください。"
+                ));
             }
             None => {
-                ui.label("키보드의 설정을 읽고 있습니다.");
+                ui.label(tr!("키보드의 설정을 읽고 있습니다.", "Reading the keyboard settings.", "キーボードの設定を読み込んでいます。"));
             }
             Some(loaded) => match self.tab {
                 Tab::Options => self.options.show(ui, loaded, busy, &mut jobs),
@@ -401,8 +476,14 @@ impl eframe::App for App {
         }
 
         if let Some(path) = self.pending_switch.clone() {
-            let lines = ["아직 키보드에 올리지 않은 내용이 있습니다. 바꾸면 그 내용은 사라집니다.".to_string()];
-            match common::confirm(ui, "confirm-switch", "다른 키보드로 바꿀까요?", &lines, "버리고 바꾸기") {
+            let lines = [tr!(
+                "아직 키보드에 올리지 않은 내용이 있습니다. 바꾸면 그 내용은 사라집니다.",
+                "Some edits have not been sent to the keyboard. Switching will discard them.",
+                "まだキーボードに書き込んでいない内容があります。切り替えるとその内容は失われます。"
+            )];
+            let title = tr!("다른 키보드로 바꿀까요?", "Switch to another keyboard?", "別のキーボードに切り替えますか?");
+            let accept = tr!("버리고 바꾸기", "Discard and switch", "破棄して切り替える");
+            match common::confirm(ui, "confirm-switch", &title, &lines, &accept) {
                 Some(true) => {
                     self.pending_switch = None;
                     self.select(path);
@@ -419,8 +500,18 @@ impl eframe::App for App {
                 Outcome::Saved(name) => {
                     self.rename = None;
                     match name {
-                        Some(name) => self.say(format!("키보드 이름을 \"{name}\" 로 붙였습니다."), false),
-                        None => self.say("키보드 이름을 지웠습니다.", false),
+                        Some(name) => self.say(
+                            tr!(
+                                "키보드 이름을 \"{name}\" 로 붙였습니다.",
+                                "Named the keyboard \"{name}\".",
+                                "キーボードの名前を「{name}」にしました。"
+                            ),
+                            false,
+                        ),
+                        None => self.say(
+                            tr!("키보드 이름을 지웠습니다.", "Removed the keyboard name.", "キーボードの名前を消しました。"),
+                            false,
+                        ),
                     }
                 }
             }

@@ -9,7 +9,8 @@ use bm_core::savefile::{self, Region, DUAL_ACTION_FILE_SIZE};
 use eframe::egui;
 
 use crate::buffer::Edited;
-use crate::common::{self, Notes, FLASH_WARNING};
+use crate::common::{self, flash_warning, Notes};
+use crate::i18n::{pick, tr};
 use crate::picker;
 use crate::worker::{Job, Loaded};
 
@@ -40,8 +41,8 @@ impl Side {
 
     fn title(self) -> &'static str {
         match self {
-            Side::Hold => "누르고 있으면",
-            Side::Tap => "짧게 누르면",
+            Side::Hold => pick("누르고 있으면", "When held", "長押しで"),
+            Side::Tap => pick("짧게 누르면", "When tapped", "短押しで"),
         }
     }
 }
@@ -84,7 +85,7 @@ fn is_empty(value: u8) -> bool {
 
 fn key_text(value: u8) -> String {
     if is_empty(value) {
-        "없음".to_string()
+        tr!("없음", "None", "なし")
     } else {
         keys::label(value)
     }
@@ -168,11 +169,18 @@ impl DualTab {
                     let (hold, tap) = (self.buffer.edited[at], self.buffer.edited[at + 1]);
                     ui.horizontal(|ui| {
                         match (is_empty(hold), is_empty(tap)) {
-                            (true, true) => ui.weak("비어 있음"),
-                            (false, false) => ui.label("씀"),
-                            _ => ui.colored_label(changed_color, "한쪽만 있어서 동작하지 않습니다"),
+                            (true, true) => ui.weak(tr!("비어 있음", "Empty", "空き")),
+                            (false, false) => ui.label(tr!("씀", "In use", "使用中")),
+                            _ => ui.colored_label(
+                                changed_color,
+                                tr!(
+                                    "한쪽만 있어서 동작하지 않습니다",
+                                    "Only one side is set, so it does nothing",
+                                    "片方だけなので動作しません"
+                                ),
+                            ),
                         };
-                        if is_changed && ui.small_button("이 쌍 되돌리기").clicked() {
+                        if is_changed && ui.small_button(tr!("이 쌍 되돌리기", "Revert this pair", "このペアを戻す")).clicked() {
                             reverted = Some(pair);
                         }
                     });
@@ -194,17 +202,29 @@ impl DualTab {
         match self.selected {
             Some((pair, side)) => {
                 let value = self.buffer.edited[pair * 2 + side.offset()];
-                ui.label(format!("Dual Act{} · {} · 지금 값: {}", pair + 1, side.title(), key_text(value)));
+                let number = pair + 1;
+                let side_title = side.title();
+                let now = key_text(value);
+                ui.label(tr!(
+                    "Dual Act{number} · {side_title} · 지금 값: {now}",
+                    "Dual Act{number} · {side_title} · now: {now}",
+                    "Dual Act{number} · {side_title} · 現在の値: {now}"
+                ));
             }
             None => {
-                ui.label("왼쪽 표에서 바꿀 칸을 고르세요.");
+                ui.label(tr!(
+                    "왼쪽 표에서 바꿀 칸을 고르세요.",
+                    "Pick a cell to change in the table on the left.",
+                    "左の表で変更するセルを選んでください。"
+                ));
             }
         }
         let allow = move |index: u8| match side {
             Some(Side::Hold) => is_hold_key(index),
             _ => is_tap_key(index),
         };
-        let picked = picker::show(ui, &mut self.filter, self.selected.is_some(), allow, Some("없음 (칸 비우기)"));
+        let none_label = tr!("없음 (칸 비우기)", "None (clear the cell)", "なし (セルを空にする)");
+        let picked = picker::show(ui, &mut self.filter, self.selected.is_some(), allow, Some(&none_label));
         if let (Some(key), Some(cell)) = (picked, self.selected) {
             self.set_key(cell, key);
         }
@@ -223,7 +243,8 @@ impl DualTab {
     }
 
     fn open_file(&mut self, layout: &BoardLayout, notes: &mut Notes) {
-        let Some(path) = rfd::FileDialog::new().add_filter("듀얼 액션 파일", &["hex"]).pick_file() else {
+        let filter = tr!("듀얼 액션 파일", "Dual action file", "デュアルアクションファイル");
+        let Some(path) = rfd::FileDialog::new().add_filter(filter, &["hex"]).pick_file() else {
             return;
         };
         let name = common::file_name(&path);
@@ -233,15 +254,25 @@ impl DualTab {
         match parsed {
             Ok(pairs) => {
                 self.buffer.edited[..pairs.len()].copy_from_slice(&pairs);
-                notes.push((format!("{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다."), false));
+                notes.push((
+                    tr!(
+                        "{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다.",
+                        "Opened {name}. Nothing has been written to the keyboard yet.",
+                        "{name} を開きました。キーボードにはまだ書き込んでいません。"
+                    ),
+                    false,
+                ));
             }
-            Err(error) => notes.push((format!("{name} 을(를) 열지 못했습니다: {error}"), true)),
+            Err(error) => notes.push((
+                tr!("{name} 을(를) 열지 못했습니다: {error}", "Could not open {name}: {error}", "{name} を開けませんでした: {error}"),
+                true,
+            )),
         }
     }
 
     fn save_file(&self, layout: &BoardLayout, notes: &mut Notes) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("듀얼 액션 파일", &["hex"])
+            .add_filter(tr!("듀얼 액션 파일", "Dual action file", "デュアルアクションファイル"), &["hex"])
             .set_file_name("dualaction.hex")
             .save_file()
         else {
@@ -252,40 +283,67 @@ impl DualTab {
             .map_err(|error| error.to_string())
             .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
         match written {
-            Ok(()) => notes.push((format!("화면의 듀얼 액션을 {name} 에 저장했습니다."), false)),
-            Err(error) => notes.push((format!("{name} 에 저장하지 못했습니다: {error}"), true)),
+            Ok(()) => notes.push((
+                tr!(
+                    "화면의 듀얼 액션을 {name} 에 저장했습니다.",
+                    "Saved the dual actions on screen to {name}.",
+                    "画面のデュアルアクションを {name} に保存しました。"
+                ),
+                false,
+            )),
+            Err(error) => notes.push((
+                tr!("{name} 에 저장하지 못했습니다: {error}", "Could not save {name}: {error}", "{name} に保存できませんでした: {error}"),
+                true,
+            )),
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, loaded: &Loaded, busy: bool, jobs: &mut Vec<Job>, notes: &mut Notes) {
         let Some(layout) = self.layout else {
-            ui.label("이 펌웨어의 듀얼 액션은 아직 다루지 못합니다.");
+            ui.label(tr!(
+                "이 펌웨어의 듀얼 액션은 아직 다루지 못합니다.",
+                "The dual actions of this firmware are not supported yet.",
+                "このファームウェアのデュアルアクションにはまだ対応していません。"
+            ));
             return;
         };
         if self.buffer.edited.len() < DUAL_ACTION_FILE_SIZE {
-            ui.label("듀얼 액션을 읽지 못했습니다. 새로 고침을 누르세요.");
+            ui.label(tr!(
+                "듀얼 액션을 읽지 못했습니다. 새로 고침을 누르세요.",
+                "Could not read the dual actions. Press Refresh.",
+                "デュアルアクションを読み込めませんでした。「再検索」を押してください。"
+            ));
             return;
         }
         let changed = self.buffer.changed_chunks(2).len();
 
         ui.horizontal(|ui| {
-            if ui.button("파일 열기").clicked() {
+            if ui.button(tr!("파일 열기", "Open file", "ファイルを開く")).clicked() {
                 self.open_file(&layout, notes);
             }
-            if ui.button("파일로 저장").clicked() {
+            if ui.button(tr!("파일로 저장", "Save to file", "ファイルに保存")).clicked() {
                 self.save_file(&layout, notes);
             }
             ui.separator();
-            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 모두 버리기")).clicked() {
+            let discard = egui::Button::new(tr!("고친 것 모두 버리기", "Discard all edits", "編集をすべて破棄"));
+            if ui.add_enabled(changed > 0, discard).clicked() {
                 self.buffer.discard();
             }
-            let upload = egui::Button::new(format!("키보드에 올리기 ({changed}쌍)"));
+            let upload = egui::Button::new(tr!(
+                "키보드에 올리기 ({changed}쌍)",
+                "Upload to keyboard ({changed} changed)",
+                "キーボードに書き込む ({changed} ペア)"
+            ));
             if ui.add_enabled(changed > 0 && !busy, upload).clicked() {
                 self.confirming = true;
             }
         });
         ui.add_space(6.0);
-        ui.label("키맵에서 Dual Act1–24 를 넣은 칸이 아래의 쌍을 씁니다. 0.5초 넘게 누르고 있거나 다른 키와 함께 누르면 왼쪽 동작, 짧게 눌렀다 떼면 오른쪽 동작입니다.");
+        ui.label(tr!(
+            "키맵에서 Dual Act1–24 를 넣은 칸이 아래의 쌍을 씁니다. 0.5초 넘게 누르고 있거나 다른 키와 함께 누르면 왼쪽 동작, 짧게 눌렀다 떼면 오른쪽 동작입니다.",
+            "Keys mapped to Dual Act1–24 in the keymap use the pairs below. Holding for more than 0.5 s or pressing with another key gives the left action; a short tap gives the right action.",
+            "キーマップで Dual Act1–24 を割り当てたキーが下のペアを使います。0.5 秒以上押し続けるか他のキーと一緒に押すと左の動作、短く押して離すと右の動作です。"
+        ));
         ui.add_space(6.0);
 
         ui.horizontal_top(|ui| {
@@ -301,8 +359,17 @@ impl DualTab {
         });
 
         if self.confirming {
-            let lines = [format!("바뀌는 듀얼 액션: {changed}쌍"), FLASH_WARNING.to_string()];
-            match common::confirm(ui, "confirm-dual", "듀얼 액션을 키보드에 올릴까요?", &lines, "올리기") {
+            let lines = [
+                tr!("바뀌는 듀얼 액션: {changed}쌍", "Dual actions to change: {changed}", "変更するデュアルアクション: {changed}"),
+                flash_warning(),
+            ];
+            let title = tr!(
+                "듀얼 액션을 키보드에 올릴까요?",
+                "Upload the dual actions to the keyboard?",
+                "デュアルアクションをキーボードに書き込みますか?"
+            );
+            let accept = tr!("올리기", "Upload", "書き込む");
+            match common::confirm(ui, "confirm-dual", &title, &lines, &accept) {
                 Some(true) => {
                     jobs.push(self.upload_job(&loaded.path));
                     self.confirming = false;

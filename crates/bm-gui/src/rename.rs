@@ -4,6 +4,8 @@
 use bm_ops::settings::{KeyboardKey, Settings, NAME_MAX_CHARS};
 use eframe::egui;
 
+use crate::i18n::tr;
+
 /// 창을 그린 결과.
 pub enum Outcome {
     /// 아직 열려 있다.
@@ -46,13 +48,15 @@ impl RenameDialog {
         let mut cancelled = false;
         let modal = egui::Modal::new(egui::Id::unique("rename-keyboard")).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
-            ui.heading("키보드 이름");
+            ui.heading(tr!("키보드 이름", "Keyboard name", "キーボード名"));
             ui.add_space(4.0);
             ui.label(&self.firmware);
             let basis = match &self.key {
-                KeyboardKey::Id(id) => format!("고유 ID {id} 로 기억합니다."),
-                KeyboardKey::Firmware(kind) => format!(
-                    "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 2.0.0 부터는 키보드마다 따로 기억합니다."
+                KeyboardKey::Id(id) => tr!("고유 ID {id} 로 기억합니다.", "Remembered by its unique ID {id}.", "固有 ID {id} で記憶します。"),
+                KeyboardKey::Firmware(kind) => tr!(
+                    "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 2.0.0 부터는 키보드마다 따로 기억합니다.",
+                    "This firmware has no unique ID, so the name is remembered by firmware type ({kind}). Keyboards of the same type show the same name. From firmware 2.0.0 each keyboard is remembered separately.",
+                    "このファームウェアには固有 ID がないため、ファームウェアの種類({kind})で記憶します。同じ種類のキーボードは同じ名前で表示されます。ファームウェア 2.0.0 からはキーボードごとに記憶します。"
                 ),
             };
             ui.label(egui::RichText::new(basis).small().weak());
@@ -61,7 +65,7 @@ impl RenameDialog {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .char_limit(NAME_MAX_CHARS)
-                    .hint_text("예: 괴수가면 B.pad")
+                    .hint_text(tr!("예: 괴수가면 B.pad", "e.g. My numpad", "例: テンキー"))
                     .desired_width(f32::INFINITY),
             );
             if self.focus_pending {
@@ -69,7 +73,15 @@ impl RenameDialog {
                 self.focus_pending = false;
             }
             let entered = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            ui.label(egui::RichText::new("이름은 이 PC 에만 저장합니다. 키보드에는 쓰지 않습니다.").small().weak());
+            ui.label(
+                egui::RichText::new(tr!(
+                    "이름은 이 PC 에만 저장합니다. 키보드에는 쓰지 않습니다.",
+                    "The name is saved on this PC only, not on the keyboard.",
+                    "名前はこの PC にだけ保存します。キーボードには書き込みません。"
+                ))
+                .small()
+                .weak(),
+            );
 
             if let Some(reason) = blocked {
                 ui.colored_label(ui.visuals().error_fg_color, reason);
@@ -80,13 +92,16 @@ impl RenameDialog {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can_save = blocked.is_none();
-                if ui.add_enabled(can_save, egui::Button::new("저장")).clicked() || (entered && can_save) {
+                if ui.add_enabled(can_save, egui::Button::new(tr!("저장", "Save", "保存"))).clicked() || (entered && can_save) {
                     save = Some(self.text.clone());
                 }
-                if ui.add_enabled(can_save && self.had_name, egui::Button::new("이름 지우기")).clicked() {
+                if ui
+                    .add_enabled(can_save && self.had_name, egui::Button::new(tr!("이름 지우기", "Remove name", "名前を消す")))
+                    .clicked()
+                {
                     save = Some(String::new());
                 }
-                cancelled = ui.button("취소").clicked();
+                cancelled = ui.button(tr!("취소", "Cancel", "キャンセル")).clicked();
             });
         });
 
@@ -97,7 +112,7 @@ impl RenameDialog {
                 Ok(()) => Outcome::Saved(settings.name(&self.key).map(str::to_string)),
                 Err(error) => {
                     *settings = before;
-                    self.error = Some(format!("저장하지 못했습니다: {error}"));
+                    self.error = Some(tr!("저장하지 못했습니다: {error}", "Could not save: {error}", "保存できませんでした: {error}"));
                     Outcome::Open
                 }
             };
