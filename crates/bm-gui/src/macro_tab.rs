@@ -58,8 +58,11 @@ pub struct MacroTab {
     new_format: bool,
     /// `rows` 를 바이트로 바꾸지 못한 이유. 있는 동안에는 `rows` 가 바이트에 반영되지 않은 상태다.
     row_error: Option<String>,
-    /// 고른 줄. 새 동작은 이 줄 바로 뒤에 들어간다.
-    selected_row: Option<usize>,
+    /// 고른 줄들(작은 번호부터, 겹치지 않게). 새 동작은 마지막으로 고른 줄 바로 뒤에 들어가고,
+    /// 위로·아래로·행 삭제는 고른 줄을 한꺼번에 다룬다.
+    selection: Vec<usize>,
+    /// Shift 로 범위를 고를 때의 시작 줄. 마지막으로 그냥 누르거나 Ctrl 로 누른 줄이다.
+    anchor: Option<usize>,
     text: String,
     filter: String,
     confirming: bool,
@@ -174,7 +177,8 @@ impl MacroTab {
             continues: false,
             new_format: false,
             row_error: None,
-            selected_row: None,
+            selection: Vec::new(),
+            anchor: None,
             text: String::new(),
             filter: String::new(),
             confirming: false,
@@ -256,7 +260,44 @@ impl MacroTab {
             None => (Vec::new(), false, false),
         };
         self.row_error = None;
-        self.selected_row = None;
+        self.clear_selection();
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.anchor = None;
+    }
+
+    /// 줄 하나만 고른다.
+    fn select_only(&mut self, row: usize) {
+        self.selection = vec![row];
+        self.anchor = Some(row);
+    }
+
+    /// 줄을 눌렀을 때 고르기를 바꾼다.
+    ///
+    /// - 그냥 누르면 그 줄만 고른다. 이미 그 줄만 골라져 있으면 고르기를 푼다.
+    /// - Shift 를 누른 채 누르면 시작 줄부터 그 줄까지 고른다.
+    /// - Ctrl 을 누른 채 누르면 그 줄을 더하거나 뺀다.
+    fn click_row(&mut self, row: usize, shift: bool, ctrl: bool) {
+        if shift {
+            let start = self.anchor.unwrap_or(row);
+            let (low, high) = if start <= row { (start, row) } else { (row, start) };
+            self.selection = (low..=high).collect();
+            self.anchor = Some(start);
+        } else if ctrl {
+            match self.selection.binary_search(&row) {
+                Ok(position) => {
+                    self.selection.remove(position);
+                }
+                Err(position) => self.selection.insert(position, row),
+            }
+            self.anchor = Some(row);
+        } else if self.selection == [row] {
+            self.clear_selection();
+        } else {
+            self.select_only(row);
+        }
     }
 
     /// 칸을 고른다. 지금 칸에 반영되지 않은 내용이 있으면 고르지 않고 거짓을 돌려준다.
@@ -347,11 +388,11 @@ impl MacroTab {
         if rows.is_empty() {
             return;
         }
-        let at = self.selected_row.map_or(self.rows.len(), |row| row + 1).min(self.rows.len());
+        let at = self.selection.last().map_or(self.rows.len(), |row| row + 1).min(self.rows.len());
         let count = rows.len();
         self.rows.splice(at..at, rows);
         // 방금 넣은 마지막 줄을 고른다. 이어서 넣는 키가 그 뒤에 차례로 붙는다.
-        self.selected_row = Some(at + count - 1);
+        self.select_only(at + count - 1);
         self.commit();
     }
 
@@ -364,7 +405,7 @@ impl MacroTab {
         if !self.edits_new_format() || self.selected_is_read_only() {
             return;
         }
-        let before = self.selected_row.map_or(self.rows.len().checked_sub(1), Some);
+        let before = self.selection.last().copied().map_or(self.rows.len().checked_sub(1), Some);
         if let Some(Row::Wait(count)) = before.and_then(|row| self.rows.get_mut(row)) {
             *count = count.saturating_add(1);
             self.commit();
@@ -426,33 +467,56 @@ impl MacroTab {
         Ok(())
     }
 
-    fn delete_selected_row(&mut self) {
-        let Some(row) = self.selected_row.filter(|&row| row < self.rows.len()) else {
+    /// 고른 줄들을 지운다. 지운 뒤에는 지운 첫 줄 자리의 줄을 고른다(새 키가 그 뒤에 들어간다).
+    fn delete_selected_rows(&mut self) {
+        let selected: Vec<usize> = self.selection.iter().copied().filter(|&row| row < self.rows.len()).collect();
+        let Some(&first) = selected.first() else {
             return;
         };
-        self.rows.remove(row);
-        self.selected_row = if self.rows.is_empty() { None } else { Some(row.min(self.rows.len() - 1)) };
+        for &row in selected.iter().rev() {
+            self.rows.remove(row);
+        }
+        if self.rows.is_empty() {
+            self.clear_selection();
+        } else {
+            self.select_only(first.min(self.rows.len() - 1));
+        }
         self.commit();
     }
 
-    /// 고른 줄을 위(`up` 이 참)나 아래로 한 칸 옮긴다.
-    fn move_selected_row(&mut self, up: bool) {
-        let Some(row) = self.selected_row else {
+    /// 고른 줄들을 위(`up` 이 참)나 아래로 한 칸씩 함께 옮긴다. 하나라도 끝에 닿아 있으면 옮기지 않는다.
+    fn move_selected_rows(&mut self, up: bool) {
+        let selected: Vec<usize> = self.selection.iter().copied().filter(|&row| row < self.rows.len()).collect();
+        if selected.is_empty() {
             return;
-        };
-        let target = if up { row.checked_sub(1) } else { Some(row + 1).filter(|&next| next < self.rows.len()) };
-        if let Some(target) = target {
-            self.rows.swap(row, target);
-            self.selected_row = Some(target);
-            self.commit();
         }
+        if up {
+            if selected[0] == 0 {
+                return;
+            }
+            for &row in &selected {
+                self.rows.swap(row - 1, row);
+            }
+            self.selection = selected.iter().map(|row| row - 1).collect();
+            self.anchor = self.anchor.map(|row| row.saturating_sub(1));
+        } else {
+            if selected[selected.len() - 1] + 1 >= self.rows.len() {
+                return;
+            }
+            for &row in selected.iter().rev() {
+                self.rows.swap(row, row + 1);
+            }
+            self.selection = selected.iter().map(|row| row + 1).collect();
+            self.anchor = self.anchor.map(|row| row + 1);
+        }
+        self.commit();
     }
 
     fn clear_slot(&mut self) {
         self.rows.clear();
         self.resume = false;
         self.continues = false;
-        self.selected_row = None;
+        self.clear_selection();
         self.commit();
     }
 
@@ -475,10 +539,27 @@ impl MacroTab {
             self.rows.clear();
             self.resume = false;
             self.continues = false;
-            self.selected_row = None;
+            self.clear_selection();
             let _ = self.insert_text(text);
             self.commit();
         }
+    }
+
+    /// 개발용. `BM_GUI_DEMO_ROWS` 에 적은 줄들(1부터)을 고른다. (`screenshot` 모듈 참고)
+    pub fn demo_select_rows(&mut self) {
+        let Ok(text) = std::env::var("BM_GUI_DEMO_ROWS") else {
+            return;
+        };
+        let mut rows: Vec<usize> = text
+            .split(',')
+            .filter_map(|word| word.trim().parse::<usize>().ok())
+            .filter(|&row| row >= 1 && row <= self.rows.len())
+            .map(|row| row - 1)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        self.anchor = rows.first().copied();
+        self.selection = rows;
     }
 
     /// 개발용. 퀵 매크로 파일을 연 것처럼 넣고 칸 하나를 고른다. (`screenshot` 모듈 참고)
@@ -782,9 +863,9 @@ impl MacroTab {
             if !self.select(slot) {
                 notes.push((
                     tr!(
-                        "지금 칸의 내용이 형식에 맞지 않습니다. 먼저 고치거나 \"이 칸 되돌리기\"를 누르세요.",
-                        "The current slot is not valid. Fix it first or press \"Revert this slot\".",
-                        "現在のスロットの内容が形式に合いません。先に直すか「このスロットを戻す」を押してください。"
+                        "지금 칸의 내용이 형식에 맞지 않습니다. 먼저 고치거나 \"수정 사항 폐기\"를 누르세요.",
+                        "The current macro is not valid. Fix it first or press \"Discard changes\".",
+                        "現在のマクロの内容が形式に合いません。先に直すか「変更を破棄」を押してください。"
                     ),
                     true,
                 ));
@@ -846,10 +927,10 @@ impl MacroTab {
             );
         }
         ui.horizontal(|ui| {
-            if ui.button(tr!("칸 비우기", "Clear slot", "スロットを空にする")).clicked() {
+            if ui.button(clear_macro_text()).clicked() {
                 self.clear_slot();
             }
-            if ui.button(tr!("이 칸 되돌리기", "Revert this slot", "このスロットを戻す")).clicked() {
+            if ui.button(discard_text()).on_hover_text(discard_hint()).clicked() {
                 self.revert_slot();
             }
         });
@@ -953,21 +1034,27 @@ impl MacroTab {
         }
 
         ui.horizontal(|ui| {
-            let has_row = self.selected_row.is_some();
+            let has_row = !self.selection.is_empty();
             if ui.add_enabled(has_row, egui::Button::new(tr!("위로", "Up", "上へ"))).clicked() {
-                self.move_selected_row(true);
+                self.move_selected_rows(true);
             }
             if ui.add_enabled(has_row, egui::Button::new(tr!("아래로", "Down", "下へ"))).clicked() {
-                self.move_selected_row(false);
+                self.move_selected_rows(false);
             }
-            if ui.add_enabled(has_row, egui::Button::new(tr!("줄 지우기", "Delete row", "行を削除"))).clicked() {
-                self.delete_selected_row();
+            let count = self.selection.len();
+            let delete = if count > 1 {
+                tr!("행 삭제 ({count})", "Delete rows ({count})", "行を削除 ({count})")
+            } else {
+                tr!("행 삭제", "Delete row", "行を削除")
+            };
+            if ui.add_enabled(has_row, egui::Button::new(delete)).clicked() {
+                self.delete_selected_rows();
             }
             ui.separator();
-            if ui.button(tr!("칸 비우기", "Clear slot", "スロットを空にする")).clicked() {
+            if ui.button(clear_macro_text()).clicked() {
                 self.clear_slot();
             }
-            if ui.button(tr!("이 칸 되돌리기", "Revert this slot", "このスロットを戻す")).clicked() {
+            if ui.button(discard_text()).on_hover_text(discard_hint()).clicked() {
                 self.revert_slot();
             }
         });
@@ -1018,8 +1105,18 @@ impl MacroTab {
         let map = holds::build(&edges);
         let has_header = with_delay && !self.rows.is_empty();
         // 표의 줄 번호에는 머리 줄이 들어 있으므로 그만큼 밀어서 맞춘다.
-        let row_colors: Vec<Option<egui::Color32>> =
-            std::iter::repeat_n(None, usize::from(has_header)).chain(map.tints.iter().copied()).collect();
+        // 고른 줄은 바탕을 고르기 색으로 칠한다. 눌림 구간의 색보다 앞선다.
+        let selected_fill = ui.visuals().selection.bg_fill.gamma_multiply(0.45);
+        let row_colors: Vec<Option<egui::Color32>> = std::iter::repeat_n(None, usize::from(has_header))
+            .chain(map.tints.iter().enumerate().map(|(index, tint)| {
+                if self.selection.binary_search(&index).is_ok() {
+                    Some(selected_fill)
+                } else {
+                    *tint
+                }
+            }))
+            .collect();
+        let modifiers = ui.input(|input| input.modifiers);
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if self.rows.is_empty() {
                 ui.weak(tr!(
@@ -1029,9 +1126,9 @@ impl MacroTab {
                 ));
             } else {
                 ui.weak(tr!(
-                    "키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.",
-                    "Click the cell right of a key name to cycle Press, Release, and press-and-release.",
-                    "キー名の右のセルを押すと、押す → 離す → 押して離す の順に変わります。"
+                    "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.",
+                    "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the cell right of a key name to cycle Press, Release, and press-and-release.",
+                    "行を押すと選びます。Shift で範囲、Ctrl で 1 行ずつ追加します。キー名の右のセルを押すと、押す → 離す → 押して離す の順に変わります。"
                 ));
             }
             let grid = egui::Grid::new("macro-rows-grid")
@@ -1047,16 +1144,17 @@ impl MacroTab {
                     ui.weak(tr!("쉬는 시간 (0.1초 단위)", "Delay (in 0.1 s)", "待ち時間 (0.1 秒単位)"));
                     ui.end_row();
                 }
+                // 줄의 어느 곳을 눌러도 그 줄을 고른다. 동작 칸과 시간 칸은 제 일을 한다.
+                let cell = |ui: &mut egui::Ui, text: egui::WidgetText| {
+                    ui.add(egui::Label::new(text).sense(egui::Sense::click()).selectable(false)).clicked()
+                };
                 for (index, row) in self.rows.iter_mut().enumerate() {
-                    ui.weak(format!("{}", index + 1));
-                    holds::paint_lanes(ui, &map, index);
-                    let is_selected = self.selected_row == Some(index);
+                    let mut row_clicked = cell(ui, egui::RichText::new(format!("{}", index + 1)).weak().into());
+                    row_clicked |= holds::paint_lanes(ui, &map, index).clicked();
                     let action = match row {
                         Row::Key(action) => action,
                         Row::Wait(count) => {
-                            if ui.selectable_label(is_selected, tr!("쉼", "Wait", "待ち")).clicked() {
-                                clicked_row = Some(index);
-                            }
+                            row_clicked |= cell(ui, tr!("쉼", "Wait", "待ち").into());
                             let seconds = ui.add(
                                 egui::DragValue::new(count)
                                     .range(1..=600)
@@ -1069,14 +1167,15 @@ impl MacroTab {
                                     }),
                             );
                             wait_changed |= seconds.changed();
-                            ui.label("");
+                            row_clicked |= cell(ui, "".into());
+                            if row_clicked {
+                                clicked_row = Some(index);
+                            }
                             ui.end_row();
                             continue;
                         }
                     };
-                    if ui.selectable_label(is_selected, keys::label(action_key(action))).clicked() {
-                        clicked_row = Some(index);
-                    }
+                    row_clicked |= cell(ui, keys::label(action_key(action)).into());
                     // 눌렀다 뗌은 글자 없이 비워 두지만, 같은 자리를 눌러 바꿀 수 있다.
                     // 테두리는 마우스를 올렸을 때만 보인다. 누름과 뗌은 그 키의 막대 색으로 쓴다.
                     let mut text = egui::RichText::new(action_kind(action));
@@ -1105,7 +1204,10 @@ impl MacroTab {
                             }
                         });
                     } else {
-                        ui.label("");
+                        row_clicked |= cell(ui, "".into());
+                    }
+                    if row_clicked {
+                        clicked_row = Some(index);
                     }
                     ui.end_row();
                 }
@@ -1148,7 +1250,7 @@ impl MacroTab {
         }
         if let Some(row) = clicked_row {
             // 고른 줄을 다시 누르면 고르기를 푼다. 그러면 새 동작이 맨 뒤에 들어간다.
-            self.selected_row = if self.selected_row == Some(row) { None } else { Some(row) };
+            self.click_row(row, modifiers.shift, modifiers.command || modifiers.ctrl);
         }
         if let Some(row) = cycled_row {
             self.cycle_action(row);
@@ -1157,6 +1259,22 @@ impl MacroTab {
             self.commit();
         }
     }
+}
+
+fn clear_macro_text() -> String {
+    tr!("이 매크로 지우기", "Clear this macro", "このマクロを消す")
+}
+
+fn discard_text() -> String {
+    tr!("수정 사항 폐기", "Discard changes", "変更を破棄")
+}
+
+fn discard_hint() -> String {
+    tr!(
+        "이 매크로를 키보드에 있는 내용으로 되돌립니다.",
+        "Restores this macro to what is on the keyboard.",
+        "このマクロをキーボードにある内容に戻します。"
+    )
 }
 
 fn held_error_text(error: &quick::HeldError) -> String {
@@ -1260,12 +1378,12 @@ mod tests {
         let mut tab = tab(MacroKind::Custom);
         tab.select(0);
         tab.insert_text("ac").unwrap();
-        tab.selected_row = Some(0);
+        tab.select_only(0);
 
         tab.insert_key(5);
 
         assert_eq!(labels(&tab), ["A", "B", "C"]);
-        assert_eq!(tab.selected_row, Some(1));
+        assert_eq!(tab.selection, [1]);
     }
 
     #[test]
@@ -1273,9 +1391,9 @@ mod tests {
         let mut tab = tab(MacroKind::Custom);
         tab.select(0);
         tab.insert_text("abc").unwrap();
-        tab.selected_row = Some(1);
+        tab.select_only(1);
 
-        tab.delete_selected_row();
+        tab.delete_selected_rows();
         tab.insert_key(7);
 
         // B 를 지운 자리의 다음 줄(C) 뒤에 들어간다.
@@ -1287,15 +1405,57 @@ mod tests {
         let mut tab = tab(MacroKind::Custom);
         tab.select(0);
         tab.insert_text("abc").unwrap();
-        tab.selected_row = Some(2);
+        tab.select_only(2);
 
-        tab.move_selected_row(true);
+        tab.move_selected_rows(true);
         assert_eq!(labels(&tab), ["A", "C", "B"]);
-        tab.move_selected_row(true);
-        tab.move_selected_row(true); // 맨 위에서는 더 올라가지 않는다
+        tab.move_selected_rows(true);
+        tab.move_selected_rows(true); // 맨 위에서는 더 올라가지 않는다
         assert_eq!(labels(&tab), ["C", "A", "B"]);
-        tab.move_selected_row(false);
+        tab.move_selected_rows(false);
         assert_eq!(labels(&tab), ["A", "C", "B"]);
+    }
+
+    #[test]
+    fn shift_selects_a_range_and_ctrl_toggles_single_rows() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abcdef").unwrap();
+
+        tab.click_row(1, false, false);
+        tab.click_row(3, true, false);
+        assert_eq!(tab.selection, [1, 2, 3]);
+        tab.click_row(5, false, true);
+        assert_eq!(tab.selection, [1, 2, 3, 5]);
+        tab.click_row(2, false, true);
+        assert_eq!(tab.selection, [1, 3, 5]);
+        // 그냥 누르면 그 줄만, 한 번 더 누르면 고르기를 푼다.
+        tab.click_row(4, false, false);
+        assert_eq!(tab.selection, [4]);
+        tab.click_row(4, false, false);
+        assert!(tab.selection.is_empty());
+    }
+
+    #[test]
+    fn selected_rows_move_and_delete_together() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abcdef").unwrap();
+        tab.click_row(1, false, false);
+        tab.click_row(3, false, true); // B, D
+
+        tab.move_selected_rows(false);
+        assert_eq!(labels(&tab), ["A", "C", "B", "E", "D", "F"]);
+        assert_eq!(tab.selection, [2, 4]);
+        tab.move_selected_rows(true);
+        tab.move_selected_rows(true);
+        assert_eq!(labels(&tab), ["B", "A", "D", "C", "E", "F"]);
+        tab.move_selected_rows(true); // B 가 맨 위라 더 올라가지 않는다
+        assert_eq!(labels(&tab), ["B", "A", "D", "C", "E", "F"]);
+
+        tab.delete_selected_rows();
+        assert_eq!(labels(&tab), ["A", "C", "E", "F"]);
+        assert_eq!(tab.selection, [0]);
     }
 
     #[test]
