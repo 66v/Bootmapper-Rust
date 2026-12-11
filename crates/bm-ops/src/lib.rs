@@ -19,6 +19,8 @@ use bm_core::savefile::Region;
 use bm_core::{BoardLayout, Keyboard};
 use bm_hid::{DeviceEntry, HidDevice, HidError};
 
+pub mod settings;
+
 /// 스레드 사이로 넘길 수 있는 오류.
 pub type OpError = Box<dyn Error + Send + Sync>;
 pub type OpResult<T> = Result<T, OpError>;

@@ -146,6 +146,7 @@ version = "1.0.0"
 dependencies = [
  "bm-core",
  "bm-hid",
+ "serde_json",
 ]
 
 [[package]]

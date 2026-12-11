@@ -6,6 +6,7 @@
 //! - `bm list`                    : 연결된 키보드와 펌웨어 버전을 보여 준다.
 //! - `bm keys`                    : 키 번호 표를 보여 준다.
 //! - `bm info`                    : 펌웨어 버전과 설정 정보를 보여 준다.
+//! - `bm name [이름]`             : 키보드 이름을 이 PC 에 저장하거나 보여 준다. (`bm_ops::settings`)
 //! - `bm read <종류>`             : 키보드에서 읽은 바이트를 16진수로 보여 준다.
 //! - `bm show <종류> [파일]`      : 키 이름으로 풀어서 보여 준다. 파일을 주면 키보드 대신 파일을 읽는다.
 //! - `bm save <종류> <파일>`      : 키보드에서 읽어 예전 클라이언트와 같은 형식의 파일로 저장한다.
@@ -40,6 +41,7 @@ use bm_core::savefile::{self, Region};
 use bm_core::keyboard::RAINBOW_COLOR_COUNT;
 use bm_core::{BoardLayout, Keyboard};
 use bm_hid::{DeviceEntry, HidDevice};
+use bm_ops::settings::{display_label, KeyboardKey, Settings};
 use bm_ops::{
     bootloaders, keyboards, read_quick_macros, wait_for_bootloader, wait_for_keyboard, FlashJob,
     Step,
@@ -56,6 +58,7 @@ const USAGE: &str = "\
   bm list
   bm keys
   bm [-d <번호>] info
+  bm [-d <번호>] name [<이름> | --clear]
   bm [-d <번호>] read <종류>
   bm [-d <번호>] show <종류> [파일] [--keys] [--board <기판>]
   bm [-d <번호>] save <종류> <파일> [--force]
@@ -76,7 +79,8 @@ const USAGE: &str = "\
 --all-pages: 키맵, 매크로, 듀얼 액션을 올릴 때 바뀌지 않은 페이지도 다시 씁니다.
 
 키보드가 여러 대 연결돼 있으면 bm list 가 보여 주는 번호를 -d 로 고릅니다.
-bm set 만 입력하면 바꿀 수 있는 옵션을 보여 줍니다.";
+bm set 만 입력하면 바꿀 수 있는 옵션을 보여 줍니다.
+bm name 은 키보드 이름을 이 PC 에 저장합니다. 이름 없이 쓰면 지금 이름을 보여 줍니다.";
 
 const SET_USAGE: &str = "\
 바꿀 수 있는 옵션:
@@ -148,6 +152,7 @@ struct Options {
     force: bool,
     yes: bool,
     all_pages: bool,
+    clear: bool,
     board: Option<FirmwareKind>,
 }
 
@@ -174,6 +179,7 @@ fn main() -> ExitCode {
         ["list"] => list(),
         ["keys"] => print_keys(),
         ["info"] => info(&options),
+        ["name", rest @ ..] => name_command(&options, rest),
         ["read", kind] => Kind::parse(kind).and_then(|kind| read(&options, kind)),
         ["show", kind] => Kind::parse(kind).and_then(|kind| show(&options, kind, None)),
         ["show", kind, path] => Kind::parse(kind).and_then(|kind| show(&options, kind, Some(path))),
@@ -218,6 +224,7 @@ fn parse_options(raw: &[String]) -> Result<(Options, Vec<String>), String> {
             "--force" => options.force = true,
             "--yes" => options.yes = true,
             "--all-pages" => options.all_pages = true,
+            "--clear" => options.clear = true,
             "--board" => {
                 options.board = Some(match iter.next().map(String::as_str) {
                     Some("gb") => FirmwareKind::Gb,
@@ -272,18 +279,72 @@ fn list() -> AnyResult<()> {
         println!("연결된 ps2avrGB 키보드가 없습니다.");
         return Ok(());
     }
+    let settings = load_settings_or_warn();
     for (index, entry) in entries.iter().enumerate() {
         let description = match bm_hid::open(entry).map(Keyboard::new) {
             Ok(keyboard) => match keyboard.read_info() {
                 Ok(info) => {
-                    let (major, minor, patch) = info.version;
-                    format!("{} {major}.{minor}.{patch}", info.firmware)
+                    let key = KeyboardKey::new(&entry.serial, info.firmware);
+                    display_label(settings.name(&key), &firmware_text(&info))
                 }
                 Err(error) => format!("정보를 읽지 못했습니다 ({error})"),
             },
             Err(error) => format!("열지 못했습니다 ({error})"),
         };
         println!("{index}: {description}");
+    }
+    Ok(())
+}
+
+/// `ps2avrGB split 1.6.1` 처럼 펌웨어 종류와 버전.
+fn firmware_text(info: &DeviceInfo) -> String {
+    let (major, minor, patch) = info.version;
+    format!("{} {major}.{minor}.{patch}", info.firmware)
+}
+
+/// 이 PC 의 설정 파일을 읽는다. 읽지 못하면 알리고 빈 설정으로 계속한다.
+fn load_settings_or_warn() -> Settings {
+    Settings::load().unwrap_or_else(|error| {
+        eprintln!("참고: 설정 파일을 읽지 못해 키보드 이름 없이 보여 줍니다. ({error})");
+        Settings::default()
+    })
+}
+
+/// `bm name` : 키보드 이름을 보여 주거나 붙이거나 지운다.
+fn name_command(options: &Options, words: &[&str]) -> AnyResult<()> {
+    let entry = select_keyboard(options.selection)?;
+    let info = Keyboard::new(bm_hid::open(&entry)?).read_info()?;
+    let key = KeyboardKey::new(&entry.serial, info.firmware);
+    let mut settings = Settings::load()?;
+    let basis = match &key {
+        KeyboardKey::Id(id) => format!("고유 ID {id} 로 기억합니다."),
+        KeyboardKey::Firmware(kind) => format!(
+            "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 1.6.1 부터는 키보드마다 따로 기억합니다."
+        ),
+    };
+
+    let new_name = match (options.clear, words) {
+        (true, []) => String::new(),
+        (true, _) => return Err("--clear 와 이름을 함께 쓸 수 없습니다.".into()),
+        (false, []) => {
+            match settings.name(&key) {
+                Some(name) => println!("이름: {name}"),
+                None => println!("이름이 없습니다. bm name <이름> 으로 붙입니다."),
+            }
+            println!("{basis}");
+            return Ok(());
+        }
+        (false, words) => words.join(" "),
+    };
+    settings.set_name(&key, &new_name)?;
+    settings.save()?;
+    match settings.name(&key) {
+        Some(name) => println!("이름을 \"{name}\" 로 붙였습니다."),
+        None => println!("이름을 지웠습니다."),
+    }
+    println!("{basis}");
+    if let Some(path) = settings.path() {
+        println!("저장한 곳: {}", path.display());
     }
     Ok(())
 }
@@ -296,10 +357,18 @@ fn print_keys() -> AnyResult<()> {
 }
 
 fn info(options: &Options) -> AnyResult<()> {
-    let info = open_keyboard(options.selection)?.read_info()?;
+    let entry = select_keyboard(options.selection)?;
+    let info = Keyboard::new(bm_hid::open(&entry)?).read_info()?;
+    let key = KeyboardKey::new(&entry.serial, info.firmware);
 
-    let (major, minor, patch) = info.version;
-    println!("펌웨어          : {} {major}.{minor}.{patch}", info.firmware);
+    if let Some(name) = load_settings_or_warn().name(&key) {
+        println!("이름            : {name}");
+    }
+    println!("펌웨어          : {}", firmware_text(&info));
+    match &key {
+        KeyboardKey::Id(id) => println!("고유 ID         : {id}"),
+        KeyboardKey::Firmware(_) => println!("고유 ID         : 없음 (펌웨어 1.6.1 부터)"),
+    }
     println!("RGB LED 개수    : {}", info.led_count);
     println!(
         "퀵 매크로 한 칸 : {}바이트",

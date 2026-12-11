@@ -9,7 +9,9 @@ use crate::dual_tab::DualTab;
 use crate::keymap_tab::KeymapTab;
 use crate::macro_tab::MacroTab;
 use crate::options_tab::OptionsTab;
+use crate::rename::{Outcome, RenameDialog};
 use crate::screenshot::{Demo, ScreenshotPlan};
+use bm_ops::settings::{display_label, Settings};
 use crate::worker::{DeviceRow, Event, Job, Loaded, Worker, REFRESH_NAME};
 
 /// 아래쪽에 남겨 두는 소식의 수.
@@ -51,6 +53,12 @@ pub struct App {
     custom_macros: MacroTab,
     quick_macros: MacroTab,
     screenshot: Option<ScreenshotPlan>,
+    /// 이 PC 의 설정(키보드 이름).
+    settings: Settings,
+    /// 설정 파일을 읽지 못했을 때의 이유. 이때는 덮어쓰지 않도록 이름을 저장하지 않는다.
+    settings_error: Option<String>,
+    /// 열려 있는 이름 붙이기 창.
+    rename: Option<RenameDialog>,
 }
 
 impl App {
@@ -72,7 +80,11 @@ impl App {
             Some("qmacro") => Tab::QuickMacro,
             _ => Tab::Options,
         };
-        App {
+        let (settings, settings_error) = match Settings::load() {
+            Ok(settings) => (settings, None),
+            Err(error) => (Settings::default(), Some(format!("설정 파일을 읽지 못해 이름을 저장할 수 없습니다. ({error})"))),
+        };
+        let mut app = App {
             worker,
             devices: Vec::new(),
             bootloaders: 0,
@@ -88,6 +100,30 @@ impl App {
             custom_macros: MacroTab::new(MacroKind::Custom),
             quick_macros: MacroTab::new(MacroKind::Quick),
             screenshot,
+            settings,
+            settings_error: settings_error.clone(),
+            rename: None,
+        };
+        if let Some(error) = settings_error {
+            app.say(error, true);
+        }
+        app
+    }
+
+    /// 목록과 위쪽 줄에 보이는 키보드 이름.
+    fn row_label(&self, row: &DeviceRow) -> String {
+        display_label(row.key.as_ref().and_then(|key| self.settings.name(key)), &row.firmware)
+    }
+
+    /// 고른 키보드의 이름 붙이기 창을 연다. 정보를 읽지 못한 키보드면 열지 않는다.
+    fn open_rename(&mut self) {
+        let Some(row) = self.selected.as_ref().and_then(|path| self.devices.iter().find(|row| &row.path == path))
+        else {
+            return;
+        };
+        if let Some(key) = row.key.clone() {
+            let current = self.settings.name(&key).map(str::to_string);
+            self.rename = Some(RenameDialog::new(key, row.firmware.clone(), current.as_deref()));
         }
     }
 
@@ -208,6 +244,13 @@ impl App {
                 self.quick_macros.demo_load(slot, &file);
                 return;
             }
+            Demo::Rename { text } => {
+                self.open_rename();
+                if let Some(dialog) = &mut self.rename {
+                    dialog.set_text(&text);
+                }
+                return;
+            }
             Demo::Macro { slot, text } => {
                 let tab = if self.tab == Tab::QuickMacro { &mut self.quick_macros } else { &mut self.custom_macros };
                 tab.demo_text(slot, &text);
@@ -223,20 +266,22 @@ impl App {
         let busy = self.worker.is_busy();
         ui.horizontal(|ui| {
             ui.label("키보드");
-            let current = self
-                .selected
-                .as_ref()
-                .and_then(|path| self.devices.iter().find(|row| &row.path == path))
-                .map(|row| row.label.clone())
+            let selected_row =
+                self.selected.as_ref().and_then(|path| self.devices.iter().find(|row| &row.path == path));
+            let current = selected_row
+                .map(|row| self.row_label(row))
                 .unwrap_or_else(|| "연결된 키보드가 없습니다".to_string());
+            let can_rename = selected_row.is_some_and(|row| row.key.is_some());
+            let labels: Vec<String> = self.devices.iter().map(|row| self.row_label(row)).collect();
             let mut picked = None;
+            let mut rename_clicked = false;
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("device").selected_text(current).width(240.0).show_ui(
+                egui::ComboBox::from_id_salt("device").selected_text(current).width(300.0).show_ui(
                     ui,
                     |ui| {
-                        for (number, row) in self.devices.iter().enumerate() {
+                        for (number, (row, label)) in self.devices.iter().zip(&labels).enumerate() {
                             let is_selected = self.selected.as_ref() == Some(&row.path);
-                            let text = format!("{number}: {}", row.label);
+                            let text = format!("{number}: {label}");
                             if ui.selectable_label(is_selected, text).clicked() && !is_selected {
                                 picked = Some(row.path.clone());
                             }
@@ -246,7 +291,14 @@ impl App {
                 if ui.button("새로 고침").clicked() {
                     self.worker.submit(Job::Refresh);
                 }
+                rename_clicked = ui
+                    .add_enabled(can_rename, egui::Button::new("이름 붙이기"))
+                    .on_hover_text("고른 키보드에 이 PC 에서 쓸 이름을 붙입니다.")
+                    .clicked();
             });
+            if rename_clicked {
+                self.open_rename();
+            }
             if let Some(path) = picked {
                 if self.has_edits() {
                     self.pending_switch = Some(path);
@@ -357,6 +409,20 @@ impl eframe::App for App {
                 }
                 Some(false) => self.pending_switch = None,
                 None => {}
+            }
+        }
+
+        if let Some(dialog) = &mut self.rename {
+            match dialog.show(ui, &mut self.settings, self.settings_error.as_deref()) {
+                Outcome::Open => {}
+                Outcome::Cancelled => self.rename = None,
+                Outcome::Saved(name) => {
+                    self.rename = None;
+                    match name {
+                        Some(name) => self.say(format!("키보드 이름을 \"{name}\" 로 붙였습니다."), false),
+                        None => self.say("키보드 이름을 지웠습니다.", false),
+                    }
+                }
             }
         }
 

@@ -14,7 +14,8 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES,
+    HidD_GetPreparsedData, HidD_GetProductString, HidD_GetSerialNumberString, HidD_SetFeature,
+    HidP_GetCaps, HIDD_ATTRIBUTES,
     HIDP_CAPS,
 };
 use windows_sys::Win32::Foundation::{
@@ -106,16 +107,15 @@ impl Drop for Handle {
     }
 }
 
-/// 장치가 알려 주는 제품 이름. 읽지 못하면 빈 문자열을 돌려준다.
-fn product_string(handle: &Handle) -> String {
+/// `HidD_GetProductString` 처럼 문자열을 버퍼에 채워 주는 함수의 모양.
+type StringQuery = unsafe extern "system" fn(HANDLE, *mut c_void, u32) -> u8;
+
+/// 장치가 알려 주는 문자열(제품 이름, 시리얼 번호). 없거나 읽지 못하면 빈 문자열을 돌려준다.
+fn device_string(handle: &Handle, query: StringQuery) -> String {
     let mut buffer = [0u16; 127];
     // SAFETY: buffer 는 호출이 끝날 때까지 살아 있고, 넘기는 크기는 buffer 의 바이트 수다.
     let ok = unsafe {
-        HidD_GetProductString(
-            handle.0,
-            buffer.as_mut_ptr() as *mut c_void,
-            (buffer.len() * size_of::<u16>()) as u32,
-        )
+        query(handle.0, buffer.as_mut_ptr() as *mut c_void, (buffer.len() * size_of::<u16>()) as u32)
     };
     if ok == 0 {
         return String::new();
@@ -157,7 +157,8 @@ fn describe(path: &str) -> Option<DeviceEntry> {
         usage_page: caps.UsagePage,
         usage: caps.Usage,
         feature_report_len: caps.FeatureReportByteLength,
-        product: product_string(&handle),
+        product: device_string(&handle, HidD_GetProductString),
+        serial: device_string(&handle, HidD_GetSerialNumberString),
     })
 }
 

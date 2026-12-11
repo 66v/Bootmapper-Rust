@@ -17,6 +17,7 @@ use bm_core::options::Setting;
 use bm_core::savefile::Region;
 use bm_core::BoardLayout;
 use bm_hid::DeviceEntry;
+use bm_ops::settings::KeyboardKey;
 use bm_ops::{FlashJob, OpResult, Step};
 use eframe::egui;
 
@@ -59,7 +60,10 @@ impl Job {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceRow {
     pub path: String,
-    pub label: String,
+    /// `ps2avrGB 1.6.1` 처럼 펌웨어 종류와 버전. 정보를 읽지 못했으면 그렇다고 적은 글.
+    pub firmware: String,
+    /// 이 PC 에 이름을 저장하는 열쇠. 정보를 읽지 못한 키보드는 없다.
+    pub key: Option<KeyboardKey>,
 }
 
 /// 키보드 한 대에서 읽은 설정.
@@ -169,14 +173,15 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
         Job::Refresh => {
             let mut rows = Vec::new();
             for entry in bm_ops::keyboards()? {
-                let label = match bm_ops::open_keyboard(&entry).map(|keyboard| keyboard.read_info()) {
+                let (firmware, key) = match bm_ops::open_keyboard(&entry).map(|keyboard| keyboard.read_info()) {
                     Ok(Ok(info)) => {
                         let (major, minor, patch) = info.version;
-                        format!("{} {major}.{minor}.{patch}", info.firmware)
+                        let key = KeyboardKey::new(&entry.serial, info.firmware);
+                        (format!("{} {major}.{minor}.{patch}", info.firmware), Some(key))
                     }
-                    _ => "읽지 못한 키보드".to_string(),
+                    _ => ("읽지 못한 키보드".to_string(), None),
                 };
-                rows.push(DeviceRow { path: entry.path, label });
+                rows.push(DeviceRow { path: entry.path, firmware, key });
             }
             let count = rows.len();
             emit(Event::Devices { rows, bootloaders: bm_ops::bootloaders()?.len() });
