@@ -18,6 +18,8 @@ use bm_core::savefile::Region;
 use bm_core::BoardLayout;
 use bm_hid::DeviceEntry;
 use bm_ops::settings::KeyboardKey;
+
+use crate::i18n::tr;
 use bm_ops::{FlashJob, OpResult, Step};
 use eframe::egui;
 
@@ -36,22 +38,23 @@ pub enum Job {
     LeaveBootloader,
 }
 
-/// `Job::Refresh` 의 이름. 화면이 이 일의 실패를 다른 일의 실패와 가르는 데 쓴다.
-pub const REFRESH_NAME: &str = "키보드 찾기";
-
 impl Job {
     /// 화면에 보여 줄 이름.
-    fn name(&self) -> &'static str {
+    fn name(&self) -> String {
         match self {
-            Job::Refresh => REFRESH_NAME,
-            Job::Load { .. } => "설정 읽기",
-            Job::ApplySetting { .. } => "옵션 바꾸기",
-            Job::WriteRainbow { .. } => "무지개 색 바꾸기",
-            Job::UploadFlash { region: Region::Keymap, .. } => "키맵 올리기",
-            Job::UploadFlash { region: Region::CustomMacro, .. } => "커스텀 매크로 올리기",
-            Job::UploadFlash { region: Region::DualAction, .. } => "듀얼 액션 올리기",
-            Job::UploadQuickMacros { .. } => "퀵 매크로 올리기",
-            Job::LeaveBootloader => "펌웨어로 되돌리기",
+            Job::Refresh => tr!("키보드 찾기", "Find keyboards", "キーボード検索"),
+            Job::Load { .. } => tr!("설정 읽기", "Read settings", "設定の読み込み"),
+            Job::ApplySetting { .. } => tr!("옵션 바꾸기", "Change option", "オプション変更"),
+            Job::WriteRainbow { .. } => tr!("무지개 색 바꾸기", "Change rainbow colors", "レインボー色の変更"),
+            Job::UploadFlash { region: Region::Keymap, .. } => tr!("키맵 올리기", "Upload keymap", "キーマップ書き込み"),
+            Job::UploadFlash { region: Region::CustomMacro, .. } => {
+                tr!("커스텀 매크로 올리기", "Upload custom macros", "カスタムマクロ書き込み")
+            }
+            Job::UploadFlash { region: Region::DualAction, .. } => {
+                tr!("듀얼 액션 올리기", "Upload dual actions", "デュアルアクション書き込み")
+            }
+            Job::UploadQuickMacros { .. } => tr!("퀵 매크로 올리기", "Upload quick macros", "クイックマクロ書き込み"),
+            Job::LeaveBootloader => tr!("펌웨어로 되돌리기", "Back to firmware", "ファームウェアに戻す"),
         }
     }
 }
@@ -89,7 +92,8 @@ pub enum Event {
     /// 옵션을 바꾼 뒤의 설정 정보.
     InfoChanged { path: String, info: DeviceInfo },
     Progress(String),
-    Finished { job: &'static str, result: Result<String, String> },
+    /// 일 하나가 끝났다. `is_refresh` 는 그 일이 `Job::Refresh` 였는지다.
+    Finished { job: String, is_refresh: bool, result: Result<String, String> },
 }
 
 /// 일하는 스레드와 이어지는 통로.
@@ -109,13 +113,17 @@ impl Worker {
             // 화면이 닫히면 보내는 쪽이 사라져서 이 반복이 끝난다.
             for job in job_queue {
                 let name = job.name();
+                let is_refresh = matches!(job, Job::Refresh);
                 let emit = |event: Event| {
                     let _ = event_sender.send(event);
                     context.request_repaint();
                 };
                 let result = catch_unwind(AssertUnwindSafe(|| run(job, &emit)))
-                    .unwrap_or_else(|_| Err("프로그램 안에서 오류가 났습니다.".into()));
-                emit(Event::Finished { job: name, result: result.map_err(|error| error.to_string()) });
+                    .unwrap_or_else(|_| {
+                        Err(tr!("프로그램 안에서 오류가 났습니다.", "An internal error occurred.", "プログラム内部でエラーが発生しました。")
+                            .into())
+                    });
+                emit(Event::Finished { job: name, is_refresh, result: result.map_err(|error| error.to_string()) });
             }
         });
         Worker { jobs, events, pending: 0 }
@@ -148,7 +156,14 @@ fn find(path: &str) -> OpResult<DeviceEntry> {
     bm_ops::keyboards()?
         .into_iter()
         .find(|entry| entry.path == path)
-        .ok_or_else(|| "키보드를 찾지 못했습니다. 연결을 확인하고 새로 고침을 누르세요.".into())
+        .ok_or_else(|| {
+            tr!(
+                "키보드를 찾지 못했습니다. 연결을 확인하고 새로 고침을 누르세요.",
+                "Keyboard not found. Check the connection and press Refresh.",
+                "キーボードが見つかりません。接続を確認して「再検索」を押してください。"
+            )
+            .into()
+        })
 }
 
 fn load(path: &str) -> OpResult<Loaded> {
@@ -179,27 +194,35 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
                         let key = KeyboardKey::new(&entry.serial, info.firmware);
                         (format!("{} {major}.{minor}.{patch}", info.firmware), Some(key))
                     }
-                    _ => ("읽지 못한 키보드".to_string(), None),
+                    _ => (tr!("읽지 못한 키보드", "Unreadable keyboard", "読み込めないキーボード"), None),
                 };
                 rows.push(DeviceRow { path: entry.path, firmware, key });
             }
             let count = rows.len();
             emit(Event::Devices { rows, bootloaders: bm_ops::bootloaders()?.len() });
-            Ok(format!("키보드 {count}대를 찾았습니다."))
+            Ok(tr!("키보드 {count}대를 찾았습니다.", "Found {count} keyboard(s).", "キーボードを {count} 台見つけました。"))
         }
         Job::Load { path } => {
             emit(Event::Loaded(Box::new(load(&path)?)));
-            Ok("설정을 읽었습니다.".into())
+            Ok(tr!("설정을 읽었습니다.", "Settings read.", "設定を読み込みました。"))
         }
         Job::ApplySetting { path, setting } => {
             let info = bm_ops::open_keyboard(&find(&path)?)?.apply_setting(&setting)?;
             emit(Event::InfoChanged { path, info });
-            Ok("옵션을 바꿨습니다. 키보드에서 다시 읽어 확인했습니다.".into())
+            Ok(tr!(
+                "옵션을 바꿨습니다. 키보드에서 다시 읽어 확인했습니다.",
+                "Option changed and verified by reading it back.",
+                "オプションを変更し、読み直して確認しました。"
+            ))
         }
         Job::WriteRainbow { path, colors } => {
             let info = bm_ops::open_keyboard(&find(&path)?)?.write_rainbow(&colors)?;
             emit(Event::InfoChanged { path, info });
-            Ok("무지개 색을 바꿨습니다. 키보드에서 다시 읽어 확인했습니다.".into())
+            Ok(tr!(
+                "무지개 색을 바꿨습니다. 키보드에서 다시 읽어 확인했습니다.",
+                "Rainbow colors changed and verified by reading them back.",
+                "レインボー色を変更し、読み直して確認しました。"
+            ))
         }
         Job::UploadFlash { path, region, data } => {
             let entry = find(&path)?;
@@ -208,40 +231,76 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
             let flash = FlashJob::prepare(&entry, &keyboard, layout, region, &data)?;
             drop(keyboard);
             if flash.is_unchanged() {
-                return Ok("키보드에 있는 내용과 이미 같습니다. 쓰지 않았습니다.".into());
+                return Ok(tr!(
+                    "키보드에 있는 내용과 이미 같습니다. 쓰지 않았습니다.",
+                    "Already the same as on the keyboard. Nothing was written.",
+                    "キーボードの内容と同じです。書き込みませんでした。"
+                ));
             }
             let pages = flash.plan.changed.len();
             bm_ops::run_flash(&flash, false, &mut |step| {
                 emit(Event::Progress(describe_step(&step)));
             })?;
             emit(Event::Loaded(Box::new(load(&path)?)));
-            Ok(format!("올렸습니다. {pages}페이지를 쓰고, 키보드에서 다시 읽어 확인했습니다."))
+            Ok(tr!(
+                "올렸습니다. {pages}페이지를 쓰고, 키보드에서 다시 읽어 확인했습니다.",
+                "Uploaded. Wrote {pages} page(s) and verified by reading them back.",
+                "書き込みました。{pages} ページを書き込み、読み直して確認しました。"
+            ))
         }
         Job::UploadQuickMacros { path, data } => {
             bm_ops::open_keyboard(&find(&path)?)?.write_quick_macros(&data)?;
             emit(Event::Loaded(Box::new(load(&path)?)));
-            Ok("올렸습니다. 키보드에서 다시 읽어 12칸이 같은지 확인했습니다.".into())
+            Ok(tr!(
+                "올렸습니다. 키보드에서 다시 읽어 12칸이 같은지 확인했습니다.",
+                "Uploaded. Read all 12 slots back and verified them.",
+                "書き込みました。12 スロットを読み直して確認しました。"
+            ))
         }
         Job::LeaveBootloader => {
-            emit(Event::Progress("키보드가 다시 켜지기를 기다립니다.".into()));
+            emit(Event::Progress(tr!(
+                "키보드가 다시 켜지기를 기다립니다.",
+                "Waiting for the keyboard to restart.",
+                "キーボードの再起動を待っています。"
+            )));
             bm_ops::leave_bootloader()?;
-            Ok("펌웨어로 돌아왔습니다.".into())
+            Ok(tr!("펌웨어로 돌아왔습니다.", "Back in firmware.", "ファームウェアに戻りました。"))
         }
     }
 }
 
 fn describe_step(step: &Step) -> String {
     match step {
-        Step::WaitingForBootloader => "부트로더를 기다립니다.".into(),
+        Step::WaitingForBootloader => tr!("부트로더를 기다립니다.", "Waiting for the bootloader.", "ブートローダーを待っています。"),
         Step::BootloaderAppeared { after } => {
-            format!("부트로더가 {:.1}초 만에 나타났습니다.", after.as_secs_f32())
+            let seconds = after.as_secs_f32();
+            tr!(
+                "부트로더가 {seconds:.1}초 만에 나타났습니다.",
+                "The bootloader appeared after {seconds:.1} s.",
+                "ブートローダーが {seconds:.1} 秒で現れました。"
+            )
         }
-        Step::Writing { pages } => format!("플래시에 씁니다. {pages}페이지"),
-        Step::PageWritten { done, total } => format!("플래시에 씁니다. {done}/{total}페이지"),
-        Step::WaitingForKeyboard => "키보드가 다시 켜지기를 기다립니다. 30초쯤 걸릴 수 있습니다.".into(),
+        Step::Writing { pages } => tr!("플래시에 씁니다. {pages}페이지", "Writing flash: {pages} page(s)", "フラッシュに書き込みます: {pages} ページ"),
+        Step::PageWritten { done, total } => {
+            tr!("플래시에 씁니다. {done}/{total}페이지", "Writing flash: {done}/{total} pages", "フラッシュに書き込みます: {done}/{total} ページ")
+        }
+        Step::WaitingForKeyboard => tr!(
+            "키보드가 다시 켜지기를 기다립니다. 30초쯤 걸릴 수 있습니다.",
+            "Waiting for the keyboard to restart. This can take about 30 seconds.",
+            "キーボードの再起動を待っています。30 秒ほどかかることがあります。"
+        ),
         Step::KeyboardReturned { after } => {
-            format!("키보드가 {:.1}초 만에 돌아왔습니다.", after.as_secs_f32())
+            let seconds = after.as_secs_f32();
+            tr!(
+                "키보드가 {seconds:.1}초 만에 돌아왔습니다.",
+                "The keyboard came back after {seconds:.1} s.",
+                "キーボードが {seconds:.1} 秒で戻りました。"
+            )
         }
-        Step::LeaveRequestFailed { .. } => "키보드가 응답보다 먼저 재시작했습니다. 문제가 아닙니다.".into(),
+        Step::LeaveRequestFailed { .. } => tr!(
+            "키보드가 응답보다 먼저 재시작했습니다. 문제가 아닙니다.",
+            "The keyboard restarted before answering. This is not a problem.",
+            "キーボードが応答より先に再起動しました。問題ありません。"
+        ),
     }
 }

@@ -24,7 +24,8 @@ use bm_core::savefile::{self, Region};
 use eframe::egui;
 
 use crate::buffer::Edited;
-use crate::common::{self, Notes, FLASH_WARNING};
+use crate::common::{self, flash_warning, Notes};
+use crate::i18n::{pick, tr};
 use crate::holds::{self, Edge};
 use crate::picker;
 use crate::worker::{Job, Loaded};
@@ -72,9 +73,17 @@ fn action_delay(action: &mut Action) -> &mut u8 {
 fn action_kind(action: &Action) -> &'static str {
     match action {
         Action::Tap { .. } => "",
-        Action::Press { .. } => "누름",
-        Action::Release { .. } => "뗌",
+        Action::Press { .. } => press_text(),
+        Action::Release { .. } => release_text(),
     }
+}
+
+fn press_text() -> &'static str {
+    pick("누름", "Press", "押す")
+}
+
+fn release_text() -> &'static str {
+    pick("뗌", "Release", "離す")
 }
 
 /// 동작 칸을 눌렀을 때 바뀌는 다음 동작. 눌렀다 뗌 → 누름 → 뗌 → 눌렀다 뗌. 키와 쉬는 시간은 그대로다.
@@ -126,8 +135,8 @@ impl MacroTab {
 
     fn what(&self) -> &'static str {
         match self.kind {
-            MacroKind::Custom => "커스텀 매크로",
-            MacroKind::Quick => "퀵 매크로",
+            MacroKind::Custom => pick("커스텀 매크로", "custom macros", "カスタムマクロ"),
+            MacroKind::Quick => pick("퀵 매크로", "quick macros", "クイックマクロ"),
         }
     }
 
@@ -317,8 +326,8 @@ impl MacroTab {
 
     fn open_file(&mut self, notes: &mut Notes) {
         let (filter_name, extension) = match self.kind {
-            MacroKind::Custom => ("커스텀 매크로 파일", "hex"),
-            MacroKind::Quick => ("퀵 매크로 파일", "json"),
+            MacroKind::Custom => (tr!("커스텀 매크로 파일", "Custom macro file", "カスタムマクロファイル"), "hex"),
+            MacroKind::Quick => (tr!("퀵 매크로 파일", "Quick macro file", "クイックマクロファイル"), "json"),
         };
         let Some(path) = rfd::FileDialog::new().add_filter(filter_name, &[extension]).pick_file() else {
             return;
@@ -329,7 +338,13 @@ impl MacroTab {
                 (MacroKind::Custom, Some(layout)) => {
                     savefile::region_from_hex(&text, &layout, Region::CustomMacro)
                 }
-                (MacroKind::Custom, None) => return Err("이 펌웨어의 매크로 파일은 다루지 못합니다.".into()),
+                (MacroKind::Custom, None) => {
+                    return Err(tr!(
+                        "이 펌웨어의 매크로 파일은 다루지 못합니다.",
+                        "Macro files of this firmware are not supported.",
+                        "このファームウェアのマクロファイルには対応していません。"
+                    ))
+                }
                 (MacroKind::Quick, _) => savefile::quick_macros_from_json(&text)
                     .map(|file| (0..QUICK_MACRO_COUNT).flat_map(|slot| file.full_slot(slot)).collect()),
             }
@@ -339,17 +354,34 @@ impl MacroTab {
             Ok(data) if data.len() == self.buffer.edited.len() => {
                 self.buffer.edited = data;
                 self.reload_rows();
-                notes.push((format!("{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다."), false));
+                notes.push((
+                    tr!(
+                        "{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다.",
+                        "Opened {name}. Nothing has been written to the keyboard yet.",
+                        "{name} を開きました。キーボードにはまだ書き込んでいません。"
+                    ),
+                    false,
+                ));
             }
-            Ok(_) => notes.push((format!("{name} 의 크기가 이 키보드와 맞지 않습니다."), true)),
-            Err(error) => notes.push((format!("{name} 을(를) 열지 못했습니다: {error}"), true)),
+            Ok(_) => notes.push((
+                tr!(
+                    "{name} 의 크기가 이 키보드와 맞지 않습니다.",
+                    "The size of {name} does not match this keyboard.",
+                    "{name} のサイズがこのキーボードと合いません。"
+                ),
+                true,
+            )),
+            Err(error) => notes.push((
+                tr!("{name} 을(를) 열지 못했습니다: {error}", "Could not open {name}: {error}", "{name} を開けませんでした: {error}"),
+                true,
+            )),
         }
     }
 
     fn save_file(&self, notes: &mut Notes) {
         let (filter_name, extension, default_name) = match self.kind {
-            MacroKind::Custom => ("커스텀 매크로 파일", "hex", "macro.hex"),
-            MacroKind::Quick => ("퀵 매크로 파일", "json", "quick_macro.json"),
+            MacroKind::Custom => (tr!("커스텀 매크로 파일", "Custom macro file", "カスタムマクロファイル"), "hex", "macro.hex"),
+            MacroKind::Quick => (tr!("퀵 매크로 파일", "Quick macro file", "クイックマクロファイル"), "json", "quick_macro.json"),
         };
         let Some(path) = rfd::FileDialog::new()
             .add_filter(filter_name, &[extension])
@@ -364,7 +396,14 @@ impl MacroTab {
                 savefile::region_to_hex(&layout, Region::CustomMacro, &self.buffer.edited)
             }
             (MacroKind::Custom, None) => {
-                notes.push(("이 펌웨어의 매크로 파일은 다루지 못합니다.".into(), true));
+                notes.push((
+                    tr!(
+                        "이 펌웨어의 매크로 파일은 다루지 못합니다.",
+                        "Macro files of this firmware are not supported.",
+                        "このファームウェアのマクロファイルには対応していません。"
+                    ),
+                    true,
+                ));
                 return;
             }
             (MacroKind::Quick, _) => savefile::quick_macros_to_json(&self.buffer.edited),
@@ -373,33 +412,53 @@ impl MacroTab {
             .map_err(|error| error.to_string())
             .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
         match written {
-            Ok(()) => notes.push((format!("화면의 {} 을(를) {name} 에 저장했습니다.", self.what()), false)),
-            Err(error) => notes.push((format!("{name} 에 저장하지 못했습니다: {error}"), true)),
+            Ok(()) => {
+                let what = self.what();
+                notes.push((
+                    tr!("화면의 {what} 을(를) {name} 에 저장했습니다.", "Saved the {what} on screen to {name}.", "画面の{what}を {name} に保存しました。"),
+                    false,
+                ))
+            }
+            Err(error) => notes.push((
+                tr!("{name} 에 저장하지 못했습니다: {error}", "Could not save {name}: {error}", "{name} に保存できませんでした: {error}"),
+                true,
+            )),
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, loaded: &Loaded, busy: bool, jobs: &mut Vec<Job>, notes: &mut Notes) {
         if self.buffer.edited.len() != self.slot_size() * self.slot_count() {
-            ui.label(format!("이 펌웨어의 {} 은(는) 아직 다루지 못합니다.", self.what()));
+            let what = self.what();
+            ui.label(tr!(
+                "이 펌웨어의 {what} 은(는) 아직 다루지 못합니다.",
+                "The {what} of this firmware are not supported yet.",
+                "このファームウェアの{what}にはまだ対応していません。"
+            ));
             return;
         }
         let changed = self.buffer.changed_chunks(self.slot_size());
         let can_upload = !changed.is_empty() && self.row_error.is_none() && !busy;
 
         ui.horizontal(|ui| {
-            if ui.button("파일 열기").clicked() {
+            if ui.button(tr!("파일 열기", "Open file", "ファイルを開く")).clicked() {
                 self.open_file(notes);
             }
-            if ui.button("파일로 저장").clicked() {
+            if ui.button(tr!("파일로 저장", "Save to file", "ファイルに保存")).clicked() {
                 self.save_file(notes);
             }
             ui.separator();
             let has_edits = !changed.is_empty() || self.row_error.is_some();
-            if ui.add_enabled(has_edits, egui::Button::new("고친 것 모두 버리기")).clicked() {
+            let discard = egui::Button::new(tr!("고친 것 모두 버리기", "Discard all edits", "編集をすべて破棄"));
+            if ui.add_enabled(has_edits, discard).clicked() {
                 self.buffer.discard();
                 self.reload_rows();
             }
-            let upload = egui::Button::new(format!("키보드에 올리기 ({}칸)", changed.len()));
+            let count = changed.len();
+            let upload = egui::Button::new(tr!(
+                "키보드에 올리기 ({count}칸)",
+                "Upload to keyboard ({count} changed)",
+                "キーボードに書き込む ({count} スロット)"
+            ));
             if ui.add_enabled(can_upload, upload).clicked() {
                 self.confirming = true;
             }
@@ -430,16 +489,20 @@ impl MacroTab {
         });
 
         if self.confirming {
-            let mut lines = vec![format!(
-                "바뀌는 칸: {}",
-                changed.iter().map(|slot| (slot + 1).to_string()).collect::<Vec<_>>().join(", ")
-            )];
+            let slots = changed.iter().map(|slot| (slot + 1).to_string()).collect::<Vec<_>>().join(", ");
+            let mut lines = vec![tr!("바뀌는 칸: {slots}", "Slots to change: {slots}", "変更するスロット: {slots}")];
             lines.push(match self.kind {
-                MacroKind::Custom => FLASH_WARNING.to_string(),
-                MacroKind::Quick => "12칸을 모두 씁니다. 키보드가 꺼지지는 않습니다.".to_string(),
+                MacroKind::Custom => flash_warning(),
+                MacroKind::Quick => tr!(
+                    "12칸을 모두 씁니다. 키보드가 꺼지지는 않습니다.",
+                    "All 12 slots are written. The keyboard does not restart.",
+                    "12 スロットをすべて書き込みます。キーボードは再起動しません。"
+                ),
             });
-            let title = format!("{} 을(를) 키보드에 올릴까요?", self.what());
-            match common::confirm(ui, "confirm-macro", &title, &lines, "올리기") {
+            let what = self.what();
+            let title = tr!("{what} 을(를) 키보드에 올릴까요?", "Upload the {what} to the keyboard?", "{what}をキーボードに書き込みますか?");
+            let accept = tr!("올리기", "Upload", "書き込む");
+            match common::confirm(ui, "confirm-macro", &title, &lines, &accept) {
                 Some(true) => {
                     jobs.push(self.upload_job(&loaded.path));
                     self.confirming = false;
@@ -469,11 +532,12 @@ impl MacroTab {
                 Some(slot) if slot.continues => " →",
                 _ => "",
             };
-            let mut text = egui::RichText::new(format!(
-                "{:<8} {:>3}줄 {:>3}/{size}{mark}",
-                self.slot_title(slot),
-                rows,
-                decoded.used_bytes
+            let title = self.slot_title(slot);
+            let used = decoded.used_bytes;
+            let mut text = egui::RichText::new(tr!(
+                "{title:<8} {rows:>3}줄 {used:>3}/{size}{mark}",
+                "{title:<8} {rows:>3} rows {used:>3}/{size}{mark}",
+                "{title:<8} {rows:>3} 行 {used:>3}/{size}{mark}"
             ))
             .monospace();
             if changed.contains(&slot) {
@@ -486,16 +550,24 @@ impl MacroTab {
         if let Some(slot) = picked {
             if !self.select(slot) {
                 notes.push((
-                    "지금 칸의 내용이 형식에 맞지 않습니다. 먼저 고치거나 \"이 칸 되돌리기\"를 누르세요.".into(),
+                    tr!(
+                        "지금 칸의 내용이 형식에 맞지 않습니다. 먼저 고치거나 \"이 칸 되돌리기\"를 누르세요.",
+                        "The current slot is not valid. Fix it first or press \"Revert this slot\".",
+                        "現在のスロットの内容が形式に合いません。先に直すか「このスロットを戻す」を押してください。"
+                    ),
                     true,
                 ));
             }
         }
         ui.add_space(8.0);
-        ui.weak("칸을 고르면 그 칸의 내용이 보입니다.");
+        ui.weak(tr!("칸을 고르면 그 칸의 내용이 보입니다.", "Pick a slot to see its contents.", "スロットを選ぶと内容が表示されます。"));
         if self.kind == MacroKind::Quick {
-            ui.weak("→ 다음 칸으로 이어짐");
-            ui.weak("← 앞 칸에서 이어 씀. 이 칸의 키로는 재생하지 않음");
+            ui.weak(tr!("→ 다음 칸으로 이어짐", "→ continues in the next slot", "→ 次のスロットに続く"));
+            ui.weak(tr!(
+                "← 앞 칸에서 이어 씀. 이 칸의 키로는 재생하지 않음",
+                "← continued from the previous slot; its own key does not play it",
+                "← 前のスロットからの続き。このスロットのキーでは再生しない"
+            ));
         }
     }
 
@@ -503,27 +575,44 @@ impl MacroTab {
     fn read_only_view(&mut self, ui: &mut egui::Ui, slot: usize, decoded: &quick::Slot) {
         ui.horizontal(|ui| {
             ui.strong(self.slot_title(slot));
-            ui.label(format!("{}줄 · {}/{}바이트", decoded.items.len(), decoded.used_bytes, self.slot_size()));
+            let rows = decoded.items.len();
+            let used = decoded.used_bytes;
+            let size = self.slot_size();
+            ui.label(tr!("{rows}줄 · {used}/{size}바이트", "{rows} rows · {used}/{size} bytes", "{rows} 行 · {used}/{size} バイト"));
         });
-        ui.label("키보드에서 녹화한 새 형식입니다. 쉼과 칸 이어 쓰기가 들어 있어 화면에서는 고치지 않습니다.");
+        ui.label(tr!(
+            "키보드에서 녹화한 새 형식입니다. 쉼과 칸 이어 쓰기가 들어 있어 화면에서는 고치지 않습니다.",
+            "Recorded on the keyboard in the new format. It has delays and slot chaining, so it cannot be edited here.",
+            "キーボードで録画した新しい形式です。待ち時間とスロットの続き書きを含むため、画面では編集できません。"
+        ));
         if decoded.format == SlotFormat::Continuation {
-            ui.label(format!(
-                "{}번 칸에서 넘쳐 이어 쓴 칸입니다. 이 칸의 키(Macro{})를 눌러도 재생하지 않습니다.",
-                slot,
-                slot + 1
+            let from = slot;
+            let own = slot + 1;
+            ui.label(tr!(
+                "{from}번 칸에서 넘쳐 이어 쓴 칸입니다. 이 칸의 키(Macro{own})를 눌러도 재생하지 않습니다.",
+                "This slot continues from slot {from}. Pressing its own key (Macro{own}) does not play it.",
+                "スロット {from} からあふれて続けて書いたスロットです。このスロットのキー(Macro{own})を押しても再生しません。"
             ));
         }
         if decoded.continues {
-            ui.label(format!("{}번 칸으로 이어집니다.", slot + 2));
+            let next = slot + 2;
+            ui.label(tr!("{next}번 칸으로 이어집니다.", "Continues in slot {next}.", "スロット {next} に続きます。"));
         }
         if let Some(byte) = decoded.unknown_byte {
-            ui.colored_label(ui.visuals().warn_fg_color, format!("알 수 없는 바이트 {byte:#04X} 에서 재생이 멈춥니다."));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                tr!(
+                    "알 수 없는 바이트 {byte:#04X} 에서 재생이 멈춥니다.",
+                    "Playback stops at the unknown byte {byte:#04X}.",
+                    "不明なバイト {byte:#04X} で再生が止まります。"
+                ),
+            );
         }
         ui.horizontal(|ui| {
-            if ui.button("칸 비우기").clicked() {
+            if ui.button(tr!("칸 비우기", "Clear slot", "スロットを空にする")).clicked() {
                 self.clear_slot();
             }
-            if ui.button("이 칸 되돌리기").clicked() {
+            if ui.button(tr!("이 칸 되돌리기", "Revert this slot", "このスロットを戻す")).clicked() {
                 self.revert_slot();
             }
         });
@@ -545,7 +634,7 @@ impl MacroTab {
         };
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if decoded.items.is_empty() {
-                ui.weak("비어 있습니다.");
+                ui.weak(tr!("비어 있습니다.", "Empty.", "空です。"));
             }
             let grid = egui::Grid::new("quick-items-grid")
                 .num_columns(4)
@@ -562,16 +651,17 @@ impl MacroTab {
                         }
                         Item::Press(key) => {
                             ui.label(keys::label(key));
-                            ui.label(edge_text("누름", index));
+                            ui.label(edge_text(press_text(), index));
                         }
                         Item::Release(key) => {
                             ui.label(keys::label(key));
-                            ui.label(edge_text("뗌", index));
+                            ui.label(edge_text(release_text(), index));
                         }
                         Item::Wait(_) => {
                             let ms = item.wait_ms().unwrap_or(0);
-                            ui.weak("쉼");
-                            ui.label(format!("{}.{}초", ms / 1000, ms % 1000 / 100));
+                            ui.weak(tr!("쉼", "Wait", "待ち"));
+                            let (seconds, tenths) = (ms / 1000, ms % 1000 / 100);
+                            ui.label(tr!("{seconds}.{tenths}초", "{seconds}.{tenths} s", "{seconds}.{tenths} 秒"));
                         }
                     }
                     ui.end_row();
@@ -583,7 +673,7 @@ impl MacroTab {
     /// 고른 칸의 내용과 고치는 단추들.
     fn editor(&mut self, ui: &mut egui::Ui, notes: &mut Notes) {
         let Some(slot) = self.selected else {
-            ui.label("왼쪽에서 칸을 고르세요.");
+            ui.label(tr!("왼쪽에서 칸을 고르세요.", "Pick a slot on the left.", "左でスロットを選んでください。"));
             return;
         };
         if let Some(decoded) = self.new_format_slot(slot) {
@@ -595,41 +685,46 @@ impl MacroTab {
             * self.kind.step_size();
         ui.horizontal(|ui| {
             ui.strong(self.slot_title(slot));
-            ui.label(format!("{}줄 · {used}/{size}바이트", self.rows.len()));
+            let rows = self.rows.len();
+            ui.label(tr!("{rows}줄 · {used}/{size}바이트", "{rows} rows · {used}/{size} bytes", "{rows} 行 · {used}/{size} バイト"));
         });
         if let Some(error) = &self.row_error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("이 내용은 아직 반영되지 않았습니다: {error}"),
+                tr!(
+                    "이 내용은 아직 반영되지 않았습니다: {error}",
+                    "These rows are not applied yet: {error}",
+                    "この内容はまだ反映されていません: {error}"
+                ),
             );
         }
 
         ui.horizontal(|ui| {
             let has_row = self.selected_row.is_some();
-            if ui.add_enabled(has_row, egui::Button::new("위로")).clicked() {
+            if ui.add_enabled(has_row, egui::Button::new(tr!("위로", "Up", "上へ"))).clicked() {
                 self.move_selected_row(true);
             }
-            if ui.add_enabled(has_row, egui::Button::new("아래로")).clicked() {
+            if ui.add_enabled(has_row, egui::Button::new(tr!("아래로", "Down", "下へ"))).clicked() {
                 self.move_selected_row(false);
             }
-            if ui.add_enabled(has_row, egui::Button::new("줄 지우기")).clicked() {
+            if ui.add_enabled(has_row, egui::Button::new(tr!("줄 지우기", "Delete row", "行を削除"))).clicked() {
                 self.delete_selected_row();
             }
             ui.separator();
-            if ui.button("칸 비우기").clicked() {
+            if ui.button(tr!("칸 비우기", "Clear slot", "スロットを空にする")).clicked() {
                 self.clear_slot();
             }
-            if ui.button("이 칸 되돌리기").clicked() {
+            if ui.button(tr!("이 칸 되돌리기", "Revert this slot", "このスロットを戻す")).clicked() {
                 self.revert_slot();
             }
         });
         ui.horizontal(|ui| {
-            ui.label("글자");
+            ui.label(tr!("글자", "Text", "文字"));
             ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(180.0));
-            if ui.add_enabled(!self.text.is_empty(), egui::Button::new("글자 넣기")).clicked() {
+            if ui.add_enabled(!self.text.is_empty(), egui::Button::new(tr!("글자 넣기", "Insert text", "文字を入れる"))).clicked() {
                 let text = std::mem::take(&mut self.text);
                 if let Err(error) = self.insert_text(&text) {
-                    notes.push((format!("글자를 넣지 못했습니다: {error}"), true));
+                    notes.push((tr!("글자를 넣지 못했습니다: {error}", "Could not insert the text: {error}", "文字を入れられませんでした: {error}"), true));
                     self.text = text;
                 }
             }
@@ -656,9 +751,17 @@ impl MacroTab {
             std::iter::repeat_n(None, usize::from(has_header)).chain(map.tints.iter().copied()).collect();
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if self.rows.is_empty() {
-                ui.weak("비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.");
+                ui.weak(tr!(
+                    "비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.",
+                    "Empty. Pick a key on the right or insert text.",
+                    "空です。右でキーを選ぶか文字を入れてください。"
+                ));
             } else {
-                ui.weak("키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.");
+                ui.weak(tr!(
+                    "키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.",
+                    "Click the cell right of a key name to cycle Press, Release, and press-and-release.",
+                    "キー名の右のセルを押すと、押す → 離す → 押して離す の順に変わります。"
+                ));
             }
             let grid = egui::Grid::new("macro-rows-grid")
                 .num_columns(5)
@@ -670,7 +773,7 @@ impl MacroTab {
                     ui.label("");
                     ui.label("");
                     ui.label("");
-                    ui.weak("쉬는 시간 (0.1초 단위)");
+                    ui.weak(tr!("쉬는 시간 (0.1초 단위)", "Delay (in 0.1 s)", "待ち時間 (0.1 秒単位)"));
                     ui.end_row();
                 }
                 for (index, action) in self.rows.iter_mut().enumerate() {
@@ -689,7 +792,12 @@ impl MacroTab {
                     let kind = egui::Button::new(text)
                         .frame_when_inactive(false)
                         .min_size(egui::vec2(ACTION_CELL_WIDTH, 0.0));
-                    if ui.add(kind).on_hover_text("누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다").clicked() {
+                    let hint = tr!(
+                        "누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다",
+                        "Click to cycle Press → Release → press-and-release",
+                        "押すと 押す → 離す → 押して離す の順に変わります"
+                    );
+                    if ui.add(kind).on_hover_text(hint).clicked() {
                         cycled_row = Some(index);
                     }
                     if with_delay {
@@ -698,7 +806,8 @@ impl MacroTab {
                             let response = ui.add(egui::DragValue::new(delay).range(0..=DELAY_MAX).speed(0.1));
                             delay_changed |= response.changed();
                             if *delay > 0 {
-                                ui.weak(format!("{}.{}초", *delay / 10, *delay % 10));
+                                let (seconds, tenths) = (*delay / 10, *delay % 10);
+                                ui.weak(tr!("{seconds}.{tenths}초", "{seconds}.{tenths} s", "{seconds}.{tenths} 秒"));
                             }
                         });
                     } else {

@@ -9,25 +9,74 @@ use bm_core::device_info::{DeviceInfo, Rgb};
 use bm_core::options::{LockKey, Setting, FN_LOCK_LED_NONE};
 use eframe::egui;
 
+use crate::i18n::{pick, tr};
 use crate::worker::{Job, Loaded};
 
-const RGB_MODES: [&str; 5] = ["끔", "무지개", "색 1", "색 2", "색 3"];
-const FADE_TYPES: [&str; 5] = ["서서히", "바로", "차례로", "고정", "흐름"];
-const KEY_MODES: [&str; 3] = ["끔", "색", "보색"];
-const FULL_LED_MODES: [&str; 5] = ["끔", "숨쉬기", "켬", "누르면 밝게", "누르면 어둡게"];
-const LOCK_LED_MODES: [&str; 7] = [
-    "잠금 표시",
-    "항상 켬",
-    "항상 끔",
-    "반대로",
-    "FN2 잠금 표시",
-    "FN3 잠금 표시",
-    "FN2/FN3 잠금 표시",
-];
-const NUMLOCK_LAYERS: [&str; 4] = ["쓰지 않음", "FN", "FN2", "FN3"];
+fn off() -> &'static str {
+    pick("끔", "Off", "オフ")
+}
+
+fn color_name(slot: u8) -> &'static str {
+    match slot {
+        1 => pick("색 1", "Color 1", "色 1"),
+        2 => pick("색 2", "Color 2", "色 2"),
+        _ => pick("색 3", "Color 3", "色 3"),
+    }
+}
+
+fn rgb_modes() -> [&'static str; 5] {
+    [off(), pick("무지개", "Rainbow", "レインボー"), color_name(1), color_name(2), color_name(3)]
+}
+
+fn fade_types() -> [&'static str; 5] {
+    [
+        pick("서서히", "Fade", "フェード"),
+        pick("바로", "Instant", "即時"),
+        pick("차례로", "Sequential", "順番"),
+        pick("고정", "Fixed", "固定"),
+        pick("흐름", "Flow", "フロー"),
+    ]
+}
+
+fn key_modes() -> [&'static str; 3] {
+    [off(), pick("색", "Color", "色"), pick("보색", "Complementary", "補色")]
+}
+
+fn full_led_modes() -> [&'static str; 5] {
+    [
+        off(),
+        pick("숨쉬기", "Breathing", "呼吸"),
+        pick("켬", "On", "オン"),
+        pick("누르면 밝게", "Brighter on keypress", "押すと明るく"),
+        pick("누르면 어둡게", "Dimmer on keypress", "押すと暗く"),
+    ]
+}
+
+fn lock_led_modes() -> [&'static str; 7] {
+    [
+        pick("잠금 표시", "Lock indicator", "ロック表示"),
+        pick("항상 켬", "Always on", "常にオン"),
+        pick("항상 끔", "Always off", "常にオフ"),
+        pick("반대로", "Inverted", "反転"),
+        pick("FN2 잠금 표시", "FN2 lock indicator", "FN2 ロック表示"),
+        pick("FN3 잠금 표시", "FN3 lock indicator", "FN3 ロック表示"),
+        pick("FN2/FN3 잠금 표시", "FN2/FN3 lock indicator", "FN2/FN3 ロック表示"),
+    ]
+}
+
+fn numlock_layers() -> [&'static str; 4] {
+    [pick("쓰지 않음", "Not used", "使わない"), "FN", "FN2", "FN3"]
+}
+
 /// FN 잠금 표시에 쓸 색. 펌웨어 값은 차례로 15, 0, 1, 2 다.
-const FN_LOCK_CHOICES: [(u8, &str); 4] =
-    [(FN_LOCK_LED_NONE, "표시 안 함"), (0, "색 1"), (1, "색 2"), (2, "색 3")];
+fn fn_lock_choices() -> [(u8, &'static str); 4] {
+    [
+        (FN_LOCK_LED_NONE, pick("표시 안 함", "None", "表示しない")),
+        (0, color_name(1)),
+        (1, color_name(2)),
+        (2, color_name(3)),
+    ]
+}
 
 #[derive(Default)]
 pub struct OptionsTab {
@@ -41,7 +90,7 @@ fn choice(ui: &mut egui::Ui, id: &str, value: &mut u8, names: &[&str]) -> bool {
     let text = names
         .get(usize::from(*value))
         .map(|name| name.to_string())
-        .unwrap_or_else(|| format!("값 {value}"));
+        .unwrap_or_else(|| tr!("값 {value}", "Value {value}", "値 {value}"));
     egui::ComboBox::from_id_salt(id).selected_text(text).width(190.0).show_ui(ui, |ui| {
         for (index, name) in names.iter().enumerate() {
             ui.selectable_value(value, index as u8, *name);
@@ -53,13 +102,14 @@ fn choice(ui: &mut egui::Ui, id: &str, value: &mut u8, names: &[&str]) -> bool {
 /// FN 잠금 표시 색을 고르는 칸. 값이 바뀌었으면 참.
 fn fn_lock_choice(ui: &mut egui::Ui, id: &str, value: &mut u8) -> bool {
     let before = *value;
-    let text = FN_LOCK_CHOICES
+    let choices = fn_lock_choices();
+    let text = choices
         .iter()
         .find(|(number, _)| number == value)
         .map(|(_, name)| name.to_string())
-        .unwrap_or_else(|| format!("값 {value}"));
+        .unwrap_or_else(|| tr!("값 {value}", "Value {value}", "値 {value}"));
     egui::ComboBox::from_id_salt(id).selected_text(text).width(190.0).show_ui(ui, |ui| {
-        for (number, name) in FN_LOCK_CHOICES {
+        for (number, name) in choices {
             ui.selectable_value(value, number, name);
         }
     });
@@ -108,84 +158,86 @@ impl OptionsTab {
 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let (major, minor, patch) = device.version;
-            ui.label(format!(
-                "펌웨어 {} {major}.{minor}.{patch} · RGB LED {}개 · 퀵 매크로 한 칸 {}바이트",
-                device.firmware,
-                device.led_count,
-                if device.has_quick_macro_extra() { 76 } else { 48 }
+            let firmware = device.firmware;
+            let leds = device.led_count;
+            let slot_size = if device.has_quick_macro_extra() { 76 } else { 48 };
+            ui.label(tr!(
+                "펌웨어 {firmware} {major}.{minor}.{patch} · RGB LED {leds}개 · 퀵 매크로 한 칸 {slot_size}바이트",
+                "Firmware {firmware} {major}.{minor}.{patch} · {leds} RGB LEDs · Quick macro slot {slot_size} bytes",
+                "ファームウェア {firmware} {major}.{minor}.{patch} · RGB LED {leds} 個 · クイックマクロ 1 スロット {slot_size} バイト"
             ));
             ui.add_space(8.0);
 
             ui.add_enabled_ui(!busy, |ui| {
                 ui.heading("RGB LED");
                 grid(ui, "rgb", |ui| {
-                    ui.label("모드");
-                    if choice(ui, "rgb-mode", &mut draft.rgb_mode, &RGB_MODES) {
+                    ui.label(tr!("모드", "Mode", "モード"));
+                    if choice(ui, "rgb-mode", &mut draft.rgb_mode, &rgb_modes()) {
                         apply(Setting::RgbMode(draft.rgb_mode));
                     }
                     ui.end_row();
 
-                    ui.label("밝기");
+                    ui.label(tr!("밝기", "Brightness", "明るさ"));
                     if level(ui, &mut draft.rgb_brightness, 1..=255) {
                         apply(Setting::RgbBrightness(draft.rgb_brightness));
                     }
                     ui.end_row();
 
                     for slot in 0..3 {
-                        ui.label(format!("색 {}", slot + 1));
+                        ui.label(color_name(slot as u8 + 1));
                         ui.horizontal(|ui| {
                             color(ui, &mut draft.colors[slot]);
                             ui.monospace(draft.colors[slot].to_string());
-                            if draft.colors[slot] != device.colors[slot] && ui.button("적용").clicked() {
+                            if draft.colors[slot] != device.colors[slot] && ui.button(tr!("적용", "Apply", "適用")).clicked() {
                                 apply(Setting::RgbColor { slot: slot as u8 + 1, color: draft.colors[slot] });
                             }
                         });
                         ui.end_row();
                     }
 
-                    ui.label("무지개 색");
+                    ui.label(tr!("무지개 색", "Rainbow colors", "レインボー色"));
                     ui.horizontal(|ui| {
                         for slot in 0..draft.rainbow.len() {
                             color(ui, &mut draft.rainbow[slot]);
                         }
-                        if draft.rainbow != device.rainbow && ui.button("적용").clicked() {
+                        if draft.rainbow != device.rainbow && ui.button(tr!("적용", "Apply", "適用")).clicked() {
                             rainbow = Some(draft.rainbow);
                         }
                     });
                     ui.end_row();
 
-                    ui.label("무지개 전환 방식");
-                    if choice(ui, "fade", &mut draft.fade_type, &FADE_TYPES) {
+                    ui.label(tr!("무지개 전환 방식", "Rainbow transition", "レインボーの切り替え方"));
+                    if choice(ui, "fade", &mut draft.fade_type, &fade_types()) {
                         apply(Setting::FadeType(draft.fade_type));
                     }
                     ui.end_row();
 
-                    ui.label("전환 속도");
+                    ui.label(tr!("전환 속도", "Transition speed", "切り替え速度"));
                     if level(ui, &mut draft.transition_delay, 1..=250) {
                         apply(Setting::TransitionDelay(draft.transition_delay));
                     }
                     ui.end_row();
 
-                    ui.label("키를 누를 때의 효과");
-                    if choice(ui, "key-mode", &mut draft.key_event_mode, &KEY_MODES) {
+                    ui.label(tr!("키를 누를 때의 효과", "Keypress effect", "キーを押したときの効果"));
+                    if choice(ui, "key-mode", &mut draft.key_event_mode, &key_modes()) {
                         apply(Setting::KeyEventMode(draft.key_event_mode));
                     }
                     ui.end_row();
 
-                    ui.label("키를 누를 때의 색");
+                    ui.label(tr!("키를 누를 때의 색", "Keypress color", "キーを押したときの色"));
                     ui.horizontal(|ui| {
                         color(ui, &mut draft.key_color);
                         ui.monospace(draft.key_color.to_string());
-                        if draft.key_color != device.key_color && ui.button("적용").clicked() {
+                        if draft.key_color != device.key_color && ui.button(tr!("적용", "Apply", "適用")).clicked() {
                             apply(Setting::KeyColor(draft.key_color));
                         }
                     });
                     ui.end_row();
 
-                    ui.label("FN2 잠금 표시");
+                    ui.label(tr!("FN2 잠금 표시", "FN2 lock indicator", "FN2 ロック表示"));
                     let mut fn_lock_changed = fn_lock_choice(ui, "fn2-lock", &mut draft.fn2_lock_led);
                     ui.end_row();
-                    ui.label("FN3 잠금 표시");
+                    ui.label(tr!("FN3 잠금 표시", "FN3 lock indicator", "FN3 ロック表示"));
                     fn_lock_changed |= fn_lock_choice(ui, "fn3-lock", &mut draft.fn3_lock_led);
                     if fn_lock_changed {
                         apply(Setting::FnLockLed { fn2: draft.fn2_lock_led, fn3: draft.fn3_lock_led });
@@ -194,34 +246,35 @@ impl OptionsTab {
                 });
 
                 ui.add_space(12.0);
-                ui.heading("풀 LED");
+                ui.heading(tr!("풀 LED", "Switch LEDs", "スイッチ LED"));
                 grid(ui, "full-led", |ui| {
-                    ui.label("모드");
-                    if choice(ui, "led-mode", &mut draft.full_led_mode, &FULL_LED_MODES) {
+                    ui.label(tr!("모드", "Mode", "モード"));
+                    if choice(ui, "led-mode", &mut draft.full_led_mode, &full_led_modes()) {
                         apply(Setting::FullLedMode(draft.full_led_mode));
                     }
                     ui.end_row();
 
-                    ui.label("밝기");
+                    ui.label(tr!("밝기", "Brightness", "明るさ"));
                     if level(ui, &mut draft.full_led_brightness, 1..=255) {
                         apply(Setting::FullLedBrightness(draft.full_led_brightness));
                     }
                     ui.end_row();
 
-                    ui.label("전원을 켤 때");
-                    if ui.checkbox(&mut draft.led_off_at_power_on, "LED 를 끈 상태로 시작").changed() {
+                    ui.label(tr!("전원을 켤 때", "At power on", "電源を入れたとき"));
+                    let start_off = tr!("LED 를 끈 상태로 시작", "Start with LEDs off", "LED を消した状態で始める");
+                    if ui.checkbox(&mut draft.led_off_at_power_on, start_off).changed() {
                         apply(Setting::LedOffAtPowerOn(draft.led_off_at_power_on));
                     }
                     ui.end_row();
                 });
 
                 ui.add_space(12.0);
-                ui.heading("잠금 LED");
+                ui.heading(tr!("잠금 LED", "Lock LEDs", "ロック LED"));
                 grid(ui, "lock-led", |ui| {
                     let keys = [("NumLock", LockKey::Num), ("CapsLock", LockKey::Caps), ("ScrollLock", LockKey::Scroll)];
                     for (slot, (name, key)) in keys.into_iter().enumerate() {
                         ui.label(name);
-                        if choice(ui, name, &mut draft.lock_led_modes[slot], &LOCK_LED_MODES) {
+                        if choice(ui, name, &mut draft.lock_led_modes[slot], &lock_led_modes()) {
                             apply(Setting::LockLed { key, mode: draft.lock_led_modes[slot] });
                         }
                         ui.end_row();
@@ -229,21 +282,21 @@ impl OptionsTab {
                 });
 
                 ui.add_space(12.0);
-                ui.heading("키보드 동작");
+                ui.heading(tr!("키보드 동작", "Keyboard behavior", "キーボードの動作"));
                 grid(ui, "behaviour", |ui| {
                     ui.label("Shift + Esc");
-                    if ui.checkbox(&mut draft.esc_to_tilde, "~ 로 입력").changed() {
+                    if ui.checkbox(&mut draft.esc_to_tilde, tr!("~ 로 입력", "Types ~", "~ を入力")).changed() {
                         apply(Setting::EscToTilde(draft.esc_to_tilde));
                     }
                     ui.end_row();
 
-                    ui.label("NumLock 이 켜졌을 때의 레이어");
-                    if choice(ui, "numlock-layer", &mut draft.numlock_layer, &NUMLOCK_LAYERS) {
+                    ui.label(tr!("NumLock 이 켜졌을 때의 레이어", "Layer while NumLock is on", "NumLock がオンのときのレイヤー"));
+                    if choice(ui, "numlock-layer", &mut draft.numlock_layer, &numlock_layers()) {
                         apply(Setting::NumlockLayer(draft.numlock_layer));
                     }
                     ui.end_row();
 
-                    ui.label("디바운스");
+                    ui.label(tr!("디바운스", "Debounce", "デバウンス"));
                     if level(ui, &mut draft.debounce, 0..=100) {
                         apply(Setting::Debounce(draft.debounce));
                     }

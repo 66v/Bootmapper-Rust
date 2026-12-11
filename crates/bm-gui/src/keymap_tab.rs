@@ -8,7 +8,8 @@ use bm_core::layout::{BoardLayout, COLUMNS, LAYERS};
 use bm_core::savefile::{self, Region};
 use eframe::egui;
 
-use crate::common::{self, extension, file_name, Notes, FLASH_WARNING};
+use crate::common::{self, extension, file_name, flash_warning, Notes};
+use crate::i18n::tr;
 use crate::picker;
 use crate::worker::{Job, Loaded};
 
@@ -90,7 +91,8 @@ impl KeymapTab {
     }
 
     fn open_file(&mut self, layout: &BoardLayout, notes: &mut Notes) {
-        let Some(path) = rfd::FileDialog::new().add_filter("키맵 파일", &["hex", "json"]).pick_file()
+        let Some(path) =
+            rfd::FileDialog::new().add_filter(tr!("키맵 파일", "Keymap file", "キーマップファイル"), &["hex", "json"]).pick_file()
         else {
             return;
         };
@@ -105,16 +107,26 @@ impl KeymapTab {
         match parsed {
             Ok(keymap) => {
                 self.edited = keymap;
-                notes.push((format!("{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다."), false));
+                notes.push((
+                    tr!(
+                        "{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다.",
+                        "Opened {name}. Nothing has been written to the keyboard yet.",
+                        "{name} を開きました。キーボードにはまだ書き込んでいません。"
+                    ),
+                    false,
+                ));
             }
-            Err(error) => notes.push((format!("{name} 을(를) 열지 못했습니다: {error}"), true)),
+            Err(error) => notes.push((
+                tr!("{name} 을(를) 열지 못했습니다: {error}", "Could not open {name}: {error}", "{name} を開けませんでした: {error}"),
+                true,
+            )),
         }
     }
 
     fn save_file(&self, layout: &BoardLayout, notes: &mut Notes) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("키맵 파일 (.hex)", &["hex"])
-            .add_filter("키맵 파일 (.json)", &["json"])
+            .add_filter(tr!("키맵 파일 (.hex)", "Keymap file (.hex)", "キーマップファイル (.hex)"), &["hex"])
+            .add_filter(tr!("키맵 파일 (.json)", "Keymap file (.json)", "キーマップファイル (.json)"), &["json"])
             .set_file_name("keymap.hex")
             .save_file()
         else {
@@ -125,7 +137,14 @@ impl KeymapTab {
             "json" => savefile::keymap_to_json(layout, &self.edited),
             "hex" => savefile::region_to_hex(layout, Region::Keymap, &self.edited),
             other => {
-                notes.push((format!("확장자 .{other} 로는 저장할 수 없습니다. .hex 나 .json 을 쓰세요."), true));
+                notes.push((
+                    tr!(
+                        "확장자 .{other} 로는 저장할 수 없습니다. .hex 나 .json 을 쓰세요.",
+                        "Cannot save as .{other}. Use .hex or .json.",
+                        ".{other} では保存できません。.hex か .json を使ってください。"
+                    ),
+                    true,
+                ));
                 return;
             }
         };
@@ -133,8 +152,14 @@ impl KeymapTab {
             std::fs::write(&path, text).map_err(|error| error.to_string())
         });
         match written {
-            Ok(()) => notes.push((format!("화면의 키맵을 {name} 에 저장했습니다."), false)),
-            Err(error) => notes.push((format!("{name} 에 저장하지 못했습니다: {error}"), true)),
+            Ok(()) => notes.push((
+                tr!("화면의 키맵을 {name} 에 저장했습니다.", "Saved the keymap on screen to {name}.", "画面のキーマップを {name} に保存しました。"),
+                false,
+            )),
+            Err(error) => notes.push((
+                tr!("{name} 에 저장하지 못했습니다: {error}", "Could not save {name}: {error}", "{name} に保存できませんでした: {error}"),
+                true,
+            )),
         }
     }
 
@@ -147,11 +172,19 @@ impl KeymapTab {
         notes: &mut Notes,
     ) {
         let Some(layout) = self.layout else {
-            ui.label("이 펌웨어의 키맵은 아직 다루지 못합니다.");
+            ui.label(tr!(
+                "이 펌웨어의 키맵은 아직 다루지 못합니다.",
+                "The keymap of this firmware is not supported yet.",
+                "このファームウェアのキーマップにはまだ対応していません。"
+            ));
             return;
         };
         if self.edited.len() != layout.keymap_size() {
-            ui.label("키맵을 읽지 못했습니다. 새로 고침을 누르세요.");
+            ui.label(tr!(
+                "키맵을 읽지 못했습니다. 새로 고침을 누르세요.",
+                "Could not read the keymap. Press Refresh.",
+                "キーマップを読み込めませんでした。「再検索」を押してください。"
+            ));
             return;
         }
         let changed = self.changed_cells();
@@ -161,17 +194,22 @@ impl KeymapTab {
                 ui.selectable_value(&mut self.layer, layer, *name);
             }
             ui.separator();
-            if ui.button("파일 열기").clicked() {
+            if ui.button(tr!("파일 열기", "Open file", "ファイルを開く")).clicked() {
                 self.open_file(&layout, notes);
             }
-            if ui.button("파일로 저장").clicked() {
+            if ui.button(tr!("파일로 저장", "Save to file", "ファイルに保存")).clicked() {
                 self.save_file(&layout, notes);
             }
             ui.separator();
-            if ui.add_enabled(changed > 0, egui::Button::new("고친 것 모두 버리기")).clicked() {
+            let discard = egui::Button::new(tr!("고친 것 모두 버리기", "Discard all edits", "編集をすべて破棄"));
+            if ui.add_enabled(changed > 0, discard).clicked() {
                 self.edited = self.device.clone();
             }
-            let upload = egui::Button::new(format!("키보드에 올리기 ({changed}칸)"));
+            let upload = egui::Button::new(tr!(
+                "키보드에 올리기 ({changed}칸)",
+                "Upload to keyboard ({changed} changed)",
+                "キーボードに書き込む ({changed} キー)"
+            ));
             if ui.add_enabled(changed > 0 && !busy, upload).clicked() {
                 self.confirming = true;
             }
@@ -192,8 +230,10 @@ impl KeymapTab {
         });
 
         if self.confirming {
-            let lines = [format!("바뀌는 키: {changed}칸"), FLASH_WARNING.to_string()];
-            match common::confirm(ui, "confirm-keymap", "키맵을 키보드에 올릴까요?", &lines, "올리기") {
+            let lines = [tr!("바뀌는 키: {changed}칸", "Keys to change: {changed}", "変更するキー: {changed}"), flash_warning()];
+            let title = tr!("키맵을 키보드에 올릴까요?", "Upload the keymap to the keyboard?", "キーマップをキーボードに書き込みますか?");
+            let accept = tr!("올리기", "Upload", "書き込む");
+            match common::confirm(ui, "confirm-keymap", &title, &lines, &accept) {
                 Some(true) => {
                     jobs.push(Job::UploadFlash {
                         path: loaded.path.clone(),
@@ -218,12 +258,12 @@ impl KeymapTab {
             egui::Grid::new("matrix").spacing([4.0, 4.0]).show(ui, |ui| {
                 ui.label("");
                 for column in 0..COLUMNS {
-                    ui.weak(format!("열 {column}"));
+                    ui.weak(tr!("열 {column}", "Col {column}", "列 {column}"));
                 }
                 ui.end_row();
 
                 for row in 0..layout.rows {
-                    ui.weak(format!("행 {row}"));
+                    ui.weak(tr!("행 {row}", "Row {row}", "行 {row}"));
                     for column in 0..COLUMNS {
                         let cell = layout.key_offset(row, column);
                         let index = self.edited[layer_start + cell];
@@ -237,9 +277,11 @@ impl KeymapTab {
                         if is_selected {
                             button = button.stroke(selected_stroke);
                         }
-                        let full_name = if index == 0 { "없음".to_string() } else { keys::label(index) };
-                        let response = ui.add_sized(CELL_SIZE, button).on_hover_text(format!(
-                            "{full_name}\n행 {row}, 열 {column} · 키 번호 {index}"
+                        let full_name = if index == 0 { tr!("없음", "None", "なし") } else { keys::label(index) };
+                        let response = ui.add_sized(CELL_SIZE, button).on_hover_text(tr!(
+                            "{full_name}\n행 {row}, 열 {column} · 키 번호 {index}",
+                            "{full_name}\nRow {row}, column {column} · key number {index}",
+                            "{full_name}\n行 {row}、列 {column} · キー番号 {index}"
                         ));
                         if response.clicked() {
                             // 고른 칸을 다시 누르면 고르기를 푼다.
@@ -256,32 +298,43 @@ impl KeymapTab {
     fn picker(&mut self, ui: &mut egui::Ui, layout: &BoardLayout, layer_start: usize) {
         match self.selected {
             Some(cell) => {
-                let name = |index: u8| if index == 0 { "없음".to_string() } else { keys::label(index) };
+                let name = |index: u8| if index == 0 { tr!("없음", "None", "なし") } else { keys::label(index) };
                 let index = self.edited[layer_start + cell];
-                ui.label(format!(
-                    "{} 레이어 · 행 {}, 열 {} · 지금 값: {}",
-                    LAYER_NAMES[self.layer],
-                    cell / COLUMNS,
-                    cell % COLUMNS,
-                    name(index)
+                let layer = LAYER_NAMES[self.layer];
+                let row = cell / COLUMNS;
+                let column = cell % COLUMNS;
+                let now = name(index);
+                ui.label(tr!(
+                    "{layer} 레이어 · 행 {row}, 열 {column} · 지금 값: {now}",
+                    "{layer} layer · row {row}, column {column} · now: {now}",
+                    "{layer} レイヤー · 行 {row}、列 {column} · 現在の値: {now}"
                 ));
                 let on_keyboard = self.device[layer_start + cell];
                 if index != on_keyboard {
                     ui.horizontal(|ui| {
-                        ui.colored_label(ui.visuals().warn_fg_color, format!("고친 칸 · 키보드의 값: {}", name(on_keyboard)));
-                        if ui.button("이 칸 되돌리기").clicked() {
+                        let before = name(on_keyboard);
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            tr!("고친 칸 · 키보드의 값: {before}", "Edited · on keyboard: {before}", "編集済み · キーボードの値: {before}"),
+                        );
+                        if ui.button(tr!("이 칸 되돌리기", "Revert this key", "このキーを戻す")).clicked() {
                             self.revert_cell(layer_start + cell);
                         }
                     });
                 }
             }
             None => {
-                ui.label("왼쪽 표에서 바꿀 칸을 고르세요.");
+                ui.label(tr!(
+                    "왼쪽 표에서 바꿀 칸을 고르세요.",
+                    "Pick a key to change in the table on the left.",
+                    "左の表で変更するキーを選んでください。"
+                ));
             }
         }
         debug_assert!(self.selected.is_none_or(|cell| cell < layout.layer_size()));
         let enabled = self.selected.is_some();
-        let picked = picker::show(ui, &mut self.filter, enabled, |_| true, Some("없음 (칸 비우기)"));
+        let none_label = tr!("없음 (칸 비우기)", "None (clear the key)", "なし (キーを空にする)");
+        let picked = picker::show(ui, &mut self.filter, enabled, |_| true, Some(&none_label));
         if let (Some(index), Some(cell)) = (picked, self.selected) {
             self.edited[layer_start + cell] = index;
         }

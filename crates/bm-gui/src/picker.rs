@@ -3,23 +3,25 @@
 use bm_core::keys::{self, KeyKind};
 use eframe::egui;
 
+use crate::i18n::{pick, tr};
+
 /// 목록에 보여 줄 묶음과 그 이름. 숫자는 보여 주는 순서다.
 ///
 /// 퀵 매크로 녹화 키와 쉼 키는 펌웨어에서는 FN 키 묶음이지만, 퀵 매크로를 쓸 때 함께 찾는
 /// 키라서 퀵 매크로 묶음에 둔다.
 fn group_title(index: u8) -> Option<(usize, &'static str)> {
     if is_quick_macro_tool(index) {
-        return Some((5, "퀵 매크로"));
+        return Some((5, pick("퀵 매크로", "Quick macro", "クイックマクロ")));
     }
     Some(match keys::kind(index) {
-        KeyKind::Normal => (0, "일반 키"),
-        KeyKind::Modifier => (1, "조합 키"),
-        KeyKind::Function | KeyKind::EscTilde => (2, "FN · LED · 잠금"),
-        KeyKind::DualAction(_) => (3, "듀얼 액션"),
-        KeyKind::CustomMacro(_) => (4, "커스텀 매크로"),
-        KeyKind::QuickMacro(_) => (5, "퀵 매크로"),
-        KeyKind::Multimedia => (6, "멀티미디어"),
-        KeyKind::Extended => (7, "확장 키"),
+        KeyKind::Normal => (0, pick("일반 키", "Normal keys", "通常キー")),
+        KeyKind::Modifier => (1, pick("조합 키", "Modifiers", "修飾キー")),
+        KeyKind::Function | KeyKind::EscTilde => (2, pick("FN · LED · 잠금", "FN · LED · Lock", "FN · LED · ロック")),
+        KeyKind::DualAction(_) => (3, pick("듀얼 액션", "Dual action", "デュアルアクション")),
+        KeyKind::CustomMacro(_) => (4, pick("커스텀 매크로", "Custom macro", "カスタムマクロ")),
+        KeyKind::QuickMacro(_) => (5, pick("퀵 매크로", "Quick macro", "クイックマクロ")),
+        KeyKind::Multimedia => (6, pick("멀티미디어", "Multimedia", "マルチメディア")),
+        KeyKind::Extended => (7, pick("확장 키", "Extended keys", "拡張キー")),
         KeyKind::None | KeyKind::Unassigned => return None,
     })
 }
@@ -51,7 +53,7 @@ pub fn show(
     none_label: Option<&str>,
 ) -> Option<u8> {
     ui.horizontal(|ui| {
-        ui.label("찾기");
+        ui.label(tr!("찾기", "Search", "検索"));
         ui.add(egui::TextEdit::singleline(filter).desired_width(200.0));
     });
     ui.add_space(4.0);
@@ -96,7 +98,7 @@ pub fn show(
                 });
             }
             if groups.is_empty() {
-                ui.weak("찾는 키가 없습니다.");
+                ui.weak(tr!("찾는 키가 없습니다.", "No matching keys.", "該当するキーがありません。"));
             }
         });
     });

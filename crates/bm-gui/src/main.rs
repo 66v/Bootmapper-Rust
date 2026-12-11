@@ -11,6 +11,7 @@ mod common;
 mod dual_tab;
 mod fonts;
 mod holds;
+mod i18n;
 mod keymap_tab;
 mod macro_tab;
 mod options_tab;
