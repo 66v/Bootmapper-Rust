@@ -12,7 +12,7 @@ use crate::macro_tab::MacroTab;
 use crate::options_tab::OptionsTab;
 use crate::rename::{Outcome, RenameDialog};
 use crate::screenshot::{Demo, ScreenshotPlan};
-use bm_ops::settings::{display_label, Settings};
+use bm_ops::settings::Settings;
 use crate::worker::{DeviceRow, Event, Job, Loaded, Worker};
 
 /// 아래쪽에 남겨 두는 소식의 수.
@@ -141,9 +141,13 @@ impl App {
         }
     }
 
-    /// 목록과 위쪽 줄에 보이는 키보드 이름.
+    /// 목록과 위쪽 줄에 보이는 키보드 이름. 이름을 붙였으면 이름만, 아니면 펌웨어 종류와 버전.
+    /// 펌웨어는 옵션 탭 맨 위에 나오므로 이름 옆에 다시 적지 않는다. 마우스를 올리면 보인다.
     fn row_label(&self, row: &DeviceRow) -> String {
-        display_label(row.key.as_ref().and_then(|key| self.settings.name(key)), &row.firmware)
+        match row.key.as_ref().and_then(|key| self.settings.name(key)) {
+            Some(name) => name.to_string(),
+            None => row.firmware.clone(),
+        }
     }
 
     /// 고른 키보드의 이름 붙이기 창을 연다. 정보를 읽지 못한 키보드면 열지 않는다.
@@ -310,22 +314,27 @@ impl App {
                 .map(|row| self.row_label(row))
                 .unwrap_or_else(|| tr!("연결된 키보드가 없습니다", "No keyboard connected", "キーボードが接続されていません"));
             let can_rename = selected_row.is_some_and(|row| row.key.is_some());
+            let current_firmware = selected_row.map(|row| row.firmware.clone());
             let labels: Vec<String> = self.devices.iter().map(|row| self.row_label(row)).collect();
             let mut picked = None;
             let mut rename_clicked = false;
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("device").selected_text(current).width(250.0).show_ui(
+                let combo = egui::ComboBox::from_id_salt("device").selected_text(current).width(250.0).show_ui(
                     ui,
                     |ui| {
                         for (number, (row, label)) in self.devices.iter().zip(&labels).enumerate() {
                             let is_selected = self.selected.as_ref() == Some(&row.path);
                             let text = format!("{number}: {label}");
-                            if ui.selectable_label(is_selected, text).clicked() && !is_selected {
+                            let item = ui.selectable_label(is_selected, text).on_hover_text(&row.firmware);
+                            if item.clicked() && !is_selected {
                                 picked = Some(row.path.clone());
                             }
                         }
                     },
                 );
+                if let Some(firmware) = current_firmware {
+                    combo.response.on_hover_text(firmware);
+                }
                 if ui.button(tr!("새로 고침", "Refresh", "再検索")).clicked() {
                     self.worker.submit(Job::Refresh);
                 }
