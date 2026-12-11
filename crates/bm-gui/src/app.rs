@@ -396,7 +396,14 @@ impl App {
             }
         });
 
-        if self.bootloaders > 0 {
+    }
+
+    /// 아래쪽 소식 줄. 높이는 늘 같다: 부트로더 안내 한 줄과 소식 `STATUS_LINES` 줄의 자리를 처음부터 잡아 둔다.
+    /// 소식이 늘거나 안내가 생겨도 위쪽 화면의 크기가 바뀌지 않는다.
+    fn status_bar(&mut self, ui: &mut egui::Ui, busy: bool) {
+        // 부트로더 안내. 키보드를 올리는 동안 잠깐 생겼다 사라지므로 자리를 늘 잡아 둔다.
+        let mut leave = false;
+        common::reserved(ui, self.bootloaders > 0, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -406,20 +413,20 @@ impl App {
                         "ブートローダーのままのキーボードがあります。そのキーボードでは入力できません。"
                     ),
                 );
-                if ui
+                leave = ui
                     .add_enabled(!busy, egui::Button::new(tr!("펌웨어로 되돌리기", "Back to firmware", "ファームウェアに戻す")))
-                    .clicked()
-                {
-                    self.worker.submit(Job::LeaveBootloader);
-                    self.worker.submit(Job::Refresh);
-                }
+                    .clicked();
             });
+        });
+        if leave {
+            self.worker.submit(Job::LeaveBootloader);
+            self.worker.submit(Job::Refresh);
         }
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui) {
+        let row = ui.text_style_height(&egui::TextStyle::Body);
+        let lines_height = row * STATUS_LINES as f32 + ui.spacing().item_spacing.y * (STATUS_LINES - 1) as f32;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
+                ui.set_min_height(lines_height);
                 if self.status.is_empty() {
                     ui.weak(tr!(
                         "키보드에 쓴 결과가 여기에 나옵니다.",
@@ -458,7 +465,7 @@ impl eframe::App for App {
         });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.add_space(4.0);
-            self.status_bar(ui);
+            self.status_bar(ui, busy);
             ui.add_space(4.0);
         });
 

@@ -304,31 +304,31 @@ impl KeymapTab {
                 let row = cell / COLUMNS;
                 let column = cell % COLUMNS;
                 let now = name(index);
-                ui.label(tr!(
-                    "{layer} 레이어 · 행 {row}, 열 {column} · 지금 값: {now}",
-                    "{layer} layer · row {row}, column {column} · now: {now}",
-                    "{layer} レイヤー · 行 {row}、列 {column} · 現在の値: {now}"
-                ));
+                common::message_area(
+                    ui,
+                    2,
+                    Some(egui::RichText::new(tr!(
+                        "{layer} 레이어 · 행 {row}, 열 {column} · 지금 값: {now}",
+                        "{layer} layer · row {row}, column {column} · now: {now}",
+                        "{layer} レイヤー · 行 {row}、列 {column} · 現在の値: {now}"
+                    ))),
+                );
                 let on_keyboard = self.device[layer_start + cell];
-                if index != on_keyboard {
-                    ui.horizontal(|ui| {
-                        let before = name(on_keyboard);
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            tr!("고친 칸 · 키보드의 값: {before}", "Edited · on keyboard: {before}", "編集済み · キーボードの値: {before}"),
-                        );
-                        if ui.button(tr!("이 칸 되돌리기", "Revert this key", "このキーを戻す")).clicked() {
-                            self.revert_cell(layer_start + cell);
-                        }
-                    });
+                if edited_row(ui, index != on_keyboard, &name(on_keyboard)) {
+                    self.revert_cell(layer_start + cell);
                 }
             }
             None => {
-                ui.label(tr!(
-                    "왼쪽 표에서 바꿀 칸을 고르세요.",
-                    "Pick a key to change in the table on the left.",
-                    "左の表で変更するキーを選んでください。"
-                ));
+                common::message_area(
+                    ui,
+                    2,
+                    Some(egui::RichText::new(tr!(
+                        "왼쪽 표에서 바꿀 칸을 고르세요.",
+                        "Pick a key to change in the table on the left.",
+                        "左の表で変更するキーを選んでください。"
+                    ))),
+                );
+                edited_row(ui, false, "");
             }
         }
         debug_assert!(self.selected.is_none_or(|cell| cell < layout.layer_size()));
@@ -339,6 +339,21 @@ impl KeymapTab {
             self.edited[layer_start + cell] = index;
         }
     }
+}
+
+/// "고친 칸" 줄. 고치지 않았을 때도 같은 크기의 자리를 보이지 않게 잡아 둔다. 그래서 키를 고르는
+/// 순간 이 줄이 생겨도 아래의 키 목록이 밀리지 않는다. 되돌리기를 눌렀으면 참이다.
+fn edited_row(ui: &mut egui::Ui, visible: bool, before: &str) -> bool {
+    common::reserved(ui, visible, |ui| {
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                tr!("고친 칸 · 키보드의 값: {before}", "Edited · on keyboard: {before}", "編集済み · キーボードの値: {before}"),
+            );
+            ui.button(tr!("이 칸 되돌리기", "Revert this key", "このキーを戻す")).clicked()
+        })
+        .inner
+    })
 }
 
 #[cfg(test)]

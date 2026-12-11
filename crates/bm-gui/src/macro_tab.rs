@@ -892,10 +892,9 @@ impl MacroTab {
         let changed_color = ui.visuals().warn_fg_color;
         let size = self.slot_size();
         let mut picked = None;
-        let mut any_chain = false;
-        for slot in 0..self.slot_count() {
-            // 가운데 편집 화면과 같은 단위(줄)로 센다.
-            let (rows, used, resume, continues) = match self.new_format_slot(slot) {
+        // 가운데 편집 화면과 같은 단위(줄)로 센다.
+        let summaries: Vec<(usize, usize, bool, bool)> = (0..self.slot_count())
+            .map(|slot| match self.new_format_slot(slot) {
                 Some(decoded) => (
                     decoded.items.len(),
                     decoded.used_bytes,
@@ -906,7 +905,13 @@ impl MacroTab {
                     let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
                     (macros::actions(&decoded.steps).len(), decoded.used_bytes, decoded.resume, decoded.continues)
                 }
-            };
+            })
+            .collect();
+        let any_chain = summaries.iter().any(|&(_, _, resume, continues)| resume || continues);
+        // 이어 쓰기 설명을 둘 목록인가. 표시 줄은 표시가 있는 칸 아래에만 둔다. 칸마다 빈 줄을 잡아 두면
+        // 목록이 두 배로 길어져 작은 창에서 아래 칸이 잘린다. 표시는 "이어서" 단추를 누를 때만 바뀐다.
+        let tag_lines = self.kind == MacroKind::Quick || self.can_chain() || any_chain;
+        for (slot, &(rows, used, resume, continues)) in summaries.iter().enumerate() {
             let mut tags = Vec::new();
             if resume {
                 tags.push(resume_tag());
@@ -914,7 +919,6 @@ impl MacroTab {
             if continues {
                 tags.push(continue_tag());
             }
-            any_chain |= !tags.is_empty();
             let title = self.slot_title(slot);
             let mut text = egui::RichText::new(tr!(
                 "{title:<8} {rows:>3}줄 {used:>3}/{size}",
@@ -928,7 +932,7 @@ impl MacroTab {
             if ui.selectable_label(self.selected == Some(slot), text).clicked() {
                 picked = Some(slot);
             }
-            // 이어 쓰기 표시는 칸 아래 작은 줄에 글로 적는다.
+            // 이어 쓰기 표시는 칸 아래 줄에 글로 적는다.
             if !tags.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
@@ -950,7 +954,7 @@ impl MacroTab {
         }
         ui.add_space(8.0);
         ui.weak(tr!("칸을 고르면 그 칸의 내용이 보입니다.", "Pick a slot to see its contents.", "スロットを選ぶと内容が表示されます。"));
-        if self.kind == MacroKind::Quick || self.can_chain() || any_chain {
+        if tag_lines {
             let resume = resume_tag();
             let next = continue_tag();
             ui.weak(tr!(
@@ -1105,16 +1109,17 @@ impl MacroTab {
             let rows = self.rows.len();
             ui.label(tr!("{rows}줄 · {used}/{size}바이트", "{rows} rows · {used}/{size} bytes", "{rows} 行 · {used}/{size} バイト"));
         });
-        if let Some(error) = &self.row_error {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                tr!(
-                    "이 내용은 아직 반영되지 않았습니다: {error}",
-                    "These rows are not applied yet: {error}",
-                    "この内容はまだ反映されていません: {error}"
-                ),
-            );
-        }
+        // 반영하지 못한 이유는 늘 같은 자리(두 줄)에 둔다. 경고가 생기거나 사라져도 아래 단추와 표가 움직이지 않는다.
+        let error_text = self.row_error.as_ref().map(|error| {
+            egui::RichText::new(tr!(
+                "이 내용은 아직 반영되지 않았습니다: {error}",
+                "These rows are not applied yet: {error}",
+                "この内容はまだ反映されていません: {error}"
+            ))
+            .color(ui.visuals().error_fg_color)
+            .strong()
+        });
+        common::message_area(ui, 2, error_text);
 
         ui.horizontal(|ui| {
             let has_row = !self.selection.is_empty();
@@ -1154,9 +1159,10 @@ impl MacroTab {
         });
         ui.add_space(4.0);
 
-        if self.resume {
+        // 이어 쓰기를 쓸 수 있는 키보드면 "앞 칸에 이어서" 줄의 자리를 늘 잡아 둔다. 켜고 끌 때 표가 움직이지 않는다.
+        if self.can_chain() || self.resume {
             let previous = self.slot_title(slot.saturating_sub(1));
-            ui.horizontal(|ui| {
+            common::reserved(ui, self.resume, |ui| ui.horizontal(|ui| {
                 ui.colored_label(
                     ui.visuals().hyperlink_color,
                     tr!(
@@ -1168,7 +1174,7 @@ impl MacroTab {
                 if ui.small_button(tr!("빼기", "Remove", "外す")).clicked() {
                     self.set_resume(false);
                 }
-            });
+            }));
         }
 
         let with_delay = self.kind == MacroKind::Custom;
@@ -1186,7 +1192,8 @@ impl MacroTab {
             })
             .collect();
         let map = holds::build(&edges);
-        let has_header = !self.rows.is_empty();
+        // 머리 줄은 늘 둔다. 첫 줄을 넣을 때 표가 한 줄 밀리지 않도록.
+        let has_header = true;
         // 표의 줄 번호에는 머리 줄이 들어 있으므로 그만큼 밀어서 맞춘다.
         // 고른 줄은 바탕을 고르기 색으로 칠한다. 눌림 구간의 색보다 앞선다.
         let selected_fill = ui.visuals().selection.bg_fill.gamma_multiply(0.45);
@@ -1203,13 +1210,8 @@ impl MacroTab {
         let previous_rects = std::mem::take(&mut self.row_rects);
         let mut new_rects: Vec<egui::Rect> = Vec::with_capacity(self.rows.len());
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
-            if self.rows.is_empty() {
-                ui.weak(tr!(
-                    "비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.",
-                    "Empty. Pick a key on the right or insert text.",
-                    "空です。右でキーを選ぶか文字を入れてください。"
-                ));
-            } else {
+            // 사용법은 비어 있을 때도 같은 글을 둔다. 글이 바뀌어 줄 수가 달라지면 표가 움직인다.
+            {
                 ui.weak(tr!(
                     "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 동작 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다. 조합 키는 누름과 뗌 두 줄로 나뉩니다.",
                     "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the action cell to cycle Press, Release, and press-and-release. A modifier splits into a Press row and a Release row.",
@@ -1331,6 +1333,14 @@ impl MacroTab {
                     ui.end_row();
                 }
             });
+            // 빈 칸이라는 안내는 줄이 들어갈 자리(머리 줄 아래)에 둔다. 첫 줄이 들어가면 그 자리를 줄이 차지한다.
+            if self.rows.is_empty() {
+                ui.weak(tr!(
+                    "비어 있습니다. 오른쪽에서 키를 고르거나 글자를 넣으세요.",
+                    "Empty. Pick a key on the right or insert text.",
+                    "空です。右でキーを選ぶか文字を入れてください。"
+                ));
+            }
             if self.continues {
                 let next = self.slot_title(slot + 1);
                 ui.add_space(4.0);
@@ -1598,6 +1608,51 @@ mod tests {
         let rect = tab.row_rects[2];
         click_at(&ctx, &mut tab, egui::pos2(rect.right() - 4.0, rect.top() + 1.0));
         assert_eq!(tab.selection, [2]);
+    }
+
+    /// 화면을 두 번 그려(줄 자리는 지난 화면에서 재므로) 첫 줄의 위쪽 끝을 돌려준다.
+    fn first_row_top(ctx: &egui::Context, tab: &mut MacroTab) -> f32 {
+        draw(ctx, tab, Vec::new());
+        draw(ctx, tab, Vec::new());
+        tab.row_rects[0].top()
+    }
+
+    #[test]
+    fn rows_stay_put_when_a_warning_or_banner_comes_and_goes() {
+        let ctx = egui::Context::default();
+        let mut tab = custom_tab_with_chain();
+        tab.select(1);
+        tab.insert_text("abc").unwrap();
+        let before = first_row_top(&ctx, &mut tab);
+
+        // 반영하지 못하는 내용(A 누름만 있음)이 되면 경고가 생긴다.
+        tab.cycle_action(0);
+        assert!(tab.row_error.is_some());
+        assert_eq!(first_row_top(&ctx, &mut tab), before, "경고가 생기자 줄이 밀렸다");
+
+        // 고치면 경고가 사라진다.
+        tab.cycle_action(0);
+        tab.cycle_action(0);
+        assert!(tab.row_error.is_none());
+        assert_eq!(first_row_top(&ctx, &mut tab), before, "경고가 사라지자 줄이 올라왔다");
+
+        // "앞 칸에서 이어서 시작"을 켜고 꺼도 그대로다.
+        tab.set_resume(true);
+        assert_eq!(first_row_top(&ctx, &mut tab), before, "이어짐 줄이 생기자 줄이 밀렸다");
+        tab.set_resume(false);
+        assert_eq!(first_row_top(&ctx, &mut tab), before);
+    }
+
+    #[test]
+    fn the_first_row_lands_where_the_empty_hint_was_without_moving_the_header() {
+        let ctx = egui::Context::default();
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        draw(&ctx, &mut tab, Vec::new());
+        tab.insert_key(4);
+        let first = first_row_top(&ctx, &mut tab);
+        tab.insert_key(5);
+        assert_eq!(first_row_top(&ctx, &mut tab), first);
     }
 
     #[test]
