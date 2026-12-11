@@ -142,7 +142,7 @@ C:\work\Bootmapper-Rust\test-gnu.cmd
 C:\work\Bootmapper-Rust\target\release\bm.exe list
 ```
 
-`0: ps2avrGB 1.6.0`처럼 연결된 키보드와 펌웨어 버전이 나오면 통신이 되는 것입니다. 드라이버는 필요 없습니다(HID 장치로 인식됩니다).
+`0: ps2avrGB 2.0.0`처럼 연결된 키보드와 펌웨어 버전이 나오면 통신이 되는 것입니다. 드라이버는 필요 없습니다(HID 장치로 인식됩니다).
 
 ```cmd
 C:\work\Bootmapper-Rust\target\release\bootmapper.exe

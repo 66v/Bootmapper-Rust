@@ -25,7 +25,7 @@ pub struct DeviceEntry {
     pub feature_report_len: u16,
     /// 장치가 알려 주는 제품 이름. 읽지 못하면 빈 문자열이다.
     pub product: String,
-    /// USB 시리얼 번호. 펌웨어 1.6.1 부터 키보드마다 다른 16자리 16진수(키보드 고유 ID)이고,
+    /// USB 시리얼 번호. 펌웨어 2.0.0 부터 키보드마다 다른 16자리 16진수(키보드 고유 ID)이고,
     /// 그 전 펌웨어와 부트로더는 보내지 않아 빈 문자열이다.
     pub serial: String,
 }

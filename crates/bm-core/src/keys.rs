@@ -13,7 +13,7 @@ pub const KEY_MAX: u8 = 189;
 /// 퀵 매크로 녹화를 시작하고 끝내는 키 "Qck Macro". (`keymap.h` 의 `KEY_QUICK_MACRO`)
 pub const QUICK_MACRO_RECORD: u8 = 242;
 /// 퀵 매크로를 녹화하는 동안 누를 때마다 0.5초 쉼을 더하는 키 "Qck Macro Delay".
-/// 펌웨어 1.6.0 부터 있다. (`keymap.h` 의 `KEY_QUICK_DELAY`)
+/// 펌웨어 2.0.0 부터 있다. (`keymap.h` 의 `KEY_QUICK_DELAY`)
 pub const QUICK_MACRO_DELAY: u8 = 240;
 
 /// 번호가 속한 묶음. 펌웨어가 번호 범위로 동작을 가르는 것과 같은 기준이다.
@@ -37,7 +37,7 @@ pub enum KeyKind {
     QuickMacro(u8),
     /// 214–237. 듀얼 액션 1–24번 키. 값은 0부터 센 번호.
     DualAction(u8),
-    /// 240–254. FN, LED 조절처럼 키보드 안에서만 쓰는 기능 키. 240 은 퀵 매크로 쉼 키(펌웨어 1.6.0).
+    /// 240–254. FN, LED 조절처럼 키보드 안에서만 쓰는 기능 키. 240 은 퀵 매크로 쉼 키(펌웨어 2.0.0).
     Function,
     /// 이름이 정해지지 않은 번호.
     Unassigned,

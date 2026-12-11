@@ -296,7 +296,7 @@ fn list() -> AnyResult<()> {
     Ok(())
 }
 
-/// `ps2avrGB split 1.6.1` 처럼 펌웨어 종류와 버전.
+/// `ps2avrGB split 2.0.0` 처럼 펌웨어 종류와 버전.
 fn firmware_text(info: &DeviceInfo) -> String {
     let (major, minor, patch) = info.version;
     format!("{} {major}.{minor}.{patch}", info.firmware)
@@ -319,7 +319,7 @@ fn name_command(options: &Options, words: &[&str]) -> AnyResult<()> {
     let basis = match &key {
         KeyboardKey::Id(id) => format!("고유 ID {id} 로 기억합니다."),
         KeyboardKey::Firmware(kind) => format!(
-            "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 1.6.1 부터는 키보드마다 따로 기억합니다."
+            "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 2.0.0 부터는 키보드마다 따로 기억합니다."
         ),
     };
 
@@ -367,7 +367,7 @@ fn info(options: &Options) -> AnyResult<()> {
     println!("펌웨어          : {}", firmware_text(&info));
     match &key {
         KeyboardKey::Id(id) => println!("고유 ID         : {id}"),
-        KeyboardKey::Firmware(_) => println!("고유 ID         : 없음 (펌웨어 1.6.1 부터)"),
+        KeyboardKey::Firmware(_) => println!("고유 ID         : 없음 (펌웨어 2.0.0 부터)"),
     }
     println!("RGB LED 개수    : {}", info.led_count);
     println!(
@@ -617,7 +617,7 @@ fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
     let (macro_kind, slot_size, title) = macro_shape(kind);
     for (index, slot) in data.chunks(slot_size).enumerate() {
         let decoded = macros::decode(macro_kind, slot);
-        // 펌웨어 1.6.0 에서 녹화한 새 형식 퀵 매크로.
+        // 펌웨어 2.0.0 에서 녹화한 새 형식 퀵 매크로.
         let new_format = if kind == Kind::QuickMacro { quick::decode_slot(slot) } else { None };
         let mut line = format!(
             "{title}{:<2}: {:2}단계, {:3}/{slot_size}바이트",

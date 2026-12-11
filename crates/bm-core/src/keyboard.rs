@@ -83,7 +83,7 @@ pub enum WriteError<E> {
     WrongLength { expected: usize, found: usize },
     /// 퀵 매크로를 76바이트로 쓰지 않는 예전 펌웨어다. 아무것도 보내지 않았다.
     FirmwareTooOld { version: (u8, u8, u8) },
-    /// 새 형식(1.6.0)의 퀵 매크로를 그 형식을 모르는 펌웨어에 올리려 했다. 아무것도 보내지 않았다.
+    /// 새 형식(2.0.0)의 퀵 매크로를 그 형식을 모르는 펌웨어에 올리려 했다. 아무것도 보내지 않았다.
     NewFormatNotSupported { version: (u8, u8, u8) },
     /// 옵션을 보냈지만 다시 읽은 설정 정보에 그 값이 없다.
     NotApplied,
@@ -108,7 +108,7 @@ impl<E: fmt::Display> fmt::Display for WriteError<E> {
             ),
             WriteError::NewFormatNotSupported { version: (major, minor, patch) } => write!(
                 f,
-                "쉼이나 칸 이어 쓰기가 든 퀵 매크로는 펌웨어 1.6.0 이상에만 올릴 수 있습니다. 이 키보드는 {major}.{minor}.{patch} 입니다"
+                "쉼이나 칸 이어 쓰기가 든 퀵 매크로는 펌웨어 2.0.0 이상에만 올릴 수 있습니다. 이 키보드는 {major}.{minor}.{patch} 입니다"
             ),
             WriteError::NotApplied => {
                 write!(f, "값을 보냈지만 키보드에서 다시 읽은 설정에 반영돼 있지 않습니다")

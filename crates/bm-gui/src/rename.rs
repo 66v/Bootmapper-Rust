@@ -52,7 +52,7 @@ impl RenameDialog {
             let basis = match &self.key {
                 KeyboardKey::Id(id) => format!("고유 ID {id} 로 기억합니다."),
                 KeyboardKey::Firmware(kind) => format!(
-                    "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 1.6.1 부터는 키보드마다 따로 기억합니다."
+                    "이 펌웨어에는 고유 ID 가 없어 펌웨어 종류({kind})로 기억합니다. 종류가 같은 키보드는 같은 이름으로 보입니다. 펌웨어 2.0.0 부터는 키보드마다 따로 기억합니다."
                 ),
             };
             ui.label(egui::RichText::new(basis).small().weak());
