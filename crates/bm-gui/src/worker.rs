@@ -60,7 +60,7 @@ impl Job {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceRow {
     pub path: String,
-    /// `ps2avrGB 1.6.1` 처럼 펌웨어 종류와 버전. 정보를 읽지 못했으면 그렇다고 적은 글.
+    /// `ps2avrGB 2.0.0` 처럼 펌웨어 종류와 버전. 정보를 읽지 못했으면 그렇다고 적은 글.
     pub firmware: String,
     /// 이 PC 에 이름을 저장하는 열쇠. 정보를 읽지 못한 키보드는 없다.
     pub key: Option<KeyboardKey>,

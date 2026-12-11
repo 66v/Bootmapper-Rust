@@ -15,7 +15,7 @@
 //!
 //! # 키보드를 알아보는 기준
 //!
-//! - 펌웨어 1.6.1 부터는 키보드가 USB 시리얼 번호로 고유 ID 를 알려 준다. 이 ID 로 이름을
+//! - 펌웨어 2.0.0 부터는 키보드가 USB 시리얼 번호로 고유 ID 를 알려 준다. 이 ID 로 이름을
 //!   저장하므로 같은 기종이 여러 대여도 따로 이름을 붙일 수 있다. (`id:<ID>`)
 //! - 그 전 펌웨어는 고유 ID 가 없다. 펌웨어 종류로 저장하므로 종류가 같은 키보드는 같은 이름으로
 //!   보인다. (`firmware:<펌웨어 종류>`)
@@ -44,7 +44,7 @@ const KEYBOARDS: &str = "keyboards";
 /// 키보드 한 대를 설정 파일에서 찾는 열쇠.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyboardKey {
-    /// 펌웨어 1.6.1 이상: 키보드 고유 ID(USB 시리얼 번호).
+    /// 펌웨어 2.0.0 이상: 키보드 고유 ID(USB 시리얼 번호).
     Id(String),
     /// 고유 ID 가 없는 예전 펌웨어: 펌웨어 종류.
     Firmware(String),
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn labels_put_the_name_first() {
-        assert_eq!(display_label(Some("괴수가면 B.pad"), "ps2avrGB 1.6.1"), "괴수가면 B.pad (ps2avrGB 1.6.1)");
-        assert_eq!(display_label(None, "ps2avrGB 1.6.1"), "ps2avrGB 1.6.1");
+        assert_eq!(display_label(Some("괴수가면 B.pad"), "ps2avrGB 2.0.0"), "괴수가면 B.pad (ps2avrGB 2.0.0)");
+        assert_eq!(display_label(None, "ps2avrGB 2.0.0"), "ps2avrGB 2.0.0");
     }
 }

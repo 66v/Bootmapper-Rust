@@ -1,4 +1,4 @@
-//! 퀵 매크로의 새 저장 형식. 펌웨어 1.6.0 부터 키보드에서 녹화하면 이 형식으로 저장된다.
+//! 퀵 매크로의 새 저장 형식. 펌웨어 2.0.0 부터 키보드에서 녹화하면 이 형식으로 저장된다.
 //!
 //! 출처는 ps2avrU 저장소 `source/quickmacro.h` 의 설명이다.
 //!
@@ -32,7 +32,7 @@ pub const DELAY_LAST: u8 = 0xEA;
 /// 쉼 한 단위(밀리초).
 pub const DELAY_UNIT_MS: u32 = 500;
 /// 이 형식을 읽고 쓰는 첫 펌웨어 버전.
-pub const FIRST_FIRMWARE: (u8, u8, u8) = (1, 6, 0);
+pub const FIRST_FIRMWARE: (u8, u8, u8) = (2, 0, 0);
 
 /// 녹화 중에 누를 때마다 0.5초 쉼을 더하는 키의 번호. (`keymap.h` 의 `KEY_QUICK_DELAY`)
 pub const KEY_DELAY: u8 = keys::QUICK_MACRO_DELAY;

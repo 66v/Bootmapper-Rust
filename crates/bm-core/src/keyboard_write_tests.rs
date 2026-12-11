@@ -271,7 +271,7 @@ fn new_format_needs_firmware_1_6_0() {
     assert!(matches!(result, Err(WriteError::NewFormatNotSupported { version: (1, 5, 2) })));
     assert!(old.writes().is_empty());
 
-    let new = SimKeyboard::new().with_version(1, 6, 0);
+    let new = SimKeyboard::new().with_version(2, 0, 0);
     Keyboard::new(&new).write_quick_macros(&data).unwrap();
     assert_eq!(new.quick_macros(), data);
 }
