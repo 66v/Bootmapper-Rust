@@ -122,6 +122,11 @@ pub fn decode_slot(slot: &[u8]) -> Option<Slot> {
     decode_slot_with_held(slot, Vec::new())
 }
 
+/// 앞 칸에서 `held_in` 조합 키가 눌린 채 넘어왔을 때의 새 형식 칸을 푼다. (`held_before` 참고)
+pub fn decode_slot_after(slot: &[u8], held_in: &[u8]) -> Option<Slot> {
+    decode_slot_with_held(slot, held_in.to_vec())
+}
+
 fn decode_slot_with_held(slot: &[u8], mut held: Vec<u8>) -> Option<Slot> {
     let format = format_of(slot);
     if format == SlotFormat::Legacy {
@@ -202,6 +207,169 @@ pub fn decode_chain(data: &[u8], start: usize) -> Vec<(usize, Slot)> {
         index += 1;
     }
     chain
+}
+
+/// 쉼 바이트 하나가 담는 최대 단위 수(21.5초).
+pub const WAIT_UNITS_PER_BYTE: u16 = (DELAY_LAST - DELAY_FIRST + 1) as u16;
+
+/// 새 형식 칸을 만들 수 없는 이유.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodeError {
+    /// 칸(76바이트)에 들어가지 않는다. `needed` 는 머리표와 이어짐 표시를 포함한 바이트 수다.
+    TooLong { needed: usize, max: usize },
+    /// 새 형식은 조합 키만 누름과 뗌을 나눠 적을 수 있다. 다른 키는 눌렀다 뗌만 된다.
+    SplitNonModifier(u8),
+    /// 0.5초보다 짧은 쉼.
+    EmptyWait,
+    /// 매크로에 쓸 수 없는 키 번호.
+    BadKey(u8),
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EncodeError::TooLong { needed, max } => write!(f, "{needed}바이트가 필요한데 칸은 {max}바이트입니다"),
+            EncodeError::SplitNonModifier(key) => {
+                write!(f, "{} 는 조합 키가 아니어서 누름과 뗌을 나눌 수 없습니다", keys::label(*key))
+            }
+            EncodeError::EmptyWait => write!(f, "쉼은 0.5초 이상이어야 합니다"),
+            EncodeError::BadKey(key) => write!(f, "매크로에 쓸 수 없는 키 번호입니다: {key}"),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+fn is_modifier(key: u8) -> bool {
+    key < keys::KEY_MAX && keys::kind(key) == KeyKind::Modifier
+}
+
+/// 쉼 `count` 단위(0.5초씩)를 쉼 바이트로 바꾼다. 한 바이트에 21.5초까지 담고, 넘으면 이어서 쓴다.
+pub fn wait_bytes(count: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        let part = left.min(WAIT_UNITS_PER_BYTE);
+        bytes.push(DELAY_FIRST + (part - 1) as u8);
+        left -= part;
+    }
+    bytes
+}
+
+/// 항목들을 새 형식 바이트로 바꾼다. 머리표와 이어짐 표시는 넣지 않는다.
+fn item_bytes(items: &[Item]) -> Result<Vec<u8>, EncodeError> {
+    let mut bytes = Vec::new();
+    for item in items {
+        match *item {
+            Item::Tap(key) | Item::Press(key) | Item::Release(key) if !keys::is_macro_key(key) => {
+                return Err(EncodeError::BadKey(key))
+            }
+            // 조합 키는 처음 나오면 누름, 다시 나오면 뗌이라 눌렀다 떼려면 두 번 적는다.
+            Item::Tap(key) if is_modifier(key) => bytes.extend([key, key]),
+            Item::Tap(key) => bytes.push(key),
+            Item::Press(key) | Item::Release(key) if !is_modifier(key) => {
+                return Err(EncodeError::SplitNonModifier(key))
+            }
+            Item::Press(key) | Item::Release(key) => bytes.push(key),
+            Item::Wait(0) => return Err(EncodeError::EmptyWait),
+            Item::Wait(count) => bytes.extend(wait_bytes(count)),
+        }
+    }
+    Ok(bytes)
+}
+
+/// 새 형식으로 적었을 때의 바이트 수. 머리표와(`continues` 면) 이어짐 표시를 포함한다.
+pub fn encoded_len(items: &[Item], continues: bool) -> Result<usize, EncodeError> {
+    Ok(1 + item_bytes(items)?.len() + usize::from(continues))
+}
+
+/// 새 형식 칸 하나(76바이트)를 만든다.
+///
+/// - `resume` 이면 머리표가 `HEAD_CONTINUE` 다. 앞 칸에서 이어지는 칸이고, 이 칸의 키로는 재생하지 않는다.
+/// - `continues` 면 끝에 `NEXT` 를 둔다. 다음 칸이 `resume` 칸이어야 펌웨어가 이어 재생한다.
+///
+/// 남는 바이트는 0(끝 표시)으로 채운다. 조합 키의 누름과 뗌이 짝이 맞는지는 `check_held` 로 본다.
+pub fn encode_slot(items: &[Item], resume: bool, continues: bool) -> Result<Vec<u8>, EncodeError> {
+    let body = item_bytes(items)?;
+    let needed = 1 + body.len() + usize::from(continues);
+    if needed > QUICK_MACRO_SIZE {
+        return Err(EncodeError::TooLong { needed, max: QUICK_MACRO_SIZE });
+    }
+    let mut slot = Vec::with_capacity(QUICK_MACRO_SIZE);
+    slot.push(if resume { HEAD_CONTINUE } else { HEAD_START });
+    slot.extend(body);
+    if continues {
+        slot.push(NEXT);
+    }
+    slot.resize(QUICK_MACRO_SIZE, 0);
+    Ok(slot)
+}
+
+/// 조합 키의 누름과 뗌이 맞지 않는 곳.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldError {
+    /// 이미 눌린 조합 키를 또 누른다.
+    PressedTwice(u8),
+    /// 눌리지 않은 조합 키를 뗀다.
+    NotPressed(u8),
+    /// 다음 칸으로 이어지지 않는데 조합 키가 눌린 채 끝난다.
+    HeldAtEnd(Vec<u8>),
+}
+
+/// 조합 키의 누름과 뗌을 따라가 본다. `held_in` 은 앞 칸에서 눌린 채 넘어온 키다.
+///
+/// 맞으면 칸이 끝날 때 눌려 있는 키를 돌려준다. 다음 칸으로 이어지면 거기서 뗄 수 있다.
+pub fn check_held(items: &[Item], held_in: &[u8], continues: bool) -> Result<Vec<u8>, HeldError> {
+    let mut held = held_in.to_vec();
+    for item in items {
+        match *item {
+            Item::Press(key) => {
+                if held.contains(&key) {
+                    return Err(HeldError::PressedTwice(key));
+                }
+                held.push(key);
+            }
+            Item::Release(key) => match held.iter().position(|&down| down == key) {
+                Some(position) => {
+                    held.remove(position);
+                }
+                None => return Err(HeldError::NotPressed(key)),
+            },
+            // 눌린 조합 키를 눌렀다 떼면 펌웨어는 뗌으로 읽는다.
+            Item::Tap(key) if held.contains(&key) => return Err(HeldError::PressedTwice(key)),
+            _ => {}
+        }
+    }
+    if !continues && !held.is_empty() {
+        return Err(HeldError::HeldAtEnd(held));
+    }
+    Ok(held)
+}
+
+/// `slot` 번 칸이 앞 칸에서 이어지는 칸일 때, 앞 칸들에서 눌린 채 넘어오는 조합 키.
+///
+/// 이어지는 칸들을 거슬러 올라가 녹화를 시작한 칸을 찾고, 거기서부터 풀어서 구한다. 이어지지 않으면 빈 목록이다.
+pub fn held_before(data: &[u8], slot: usize) -> Vec<u8> {
+    let mut start = slot;
+    while start > 0 {
+        let Some(bytes) = data.get(start * QUICK_MACRO_SIZE..(start + 1) * QUICK_MACRO_SIZE) else {
+            return Vec::new();
+        };
+        if format_of(bytes) != SlotFormat::Continuation {
+            break;
+        }
+        start -= 1;
+    }
+    if start == slot {
+        return Vec::new();
+    }
+    decode_chain(data, start)
+        .into_iter()
+        .take_while(|(index, _)| *index < slot)
+        .last()
+        .filter(|(index, decoded)| *index + 1 == slot && decoded.continues)
+        .map(|(_, decoded)| decoded.held_at_end)
+        .unwrap_or_default()
 }
 
 /// 항목들을 누름과 뗌의 단계로 바꾼다. 쉼은 바로 앞 단계의 쉬는 시간(0.1초 단위)에 더한다.
@@ -368,5 +536,83 @@ mod tests {
         assert!(!uses_new_format(&data));
         put(&mut data, 7, &[HEAD_CONTINUE, A]);
         assert!(uses_new_format(&data));
+    }
+
+    #[test]
+    fn encoding_round_trips_through_decoding() {
+        let items = vec![
+            Item::Press(LSHIFT),
+            Item::Tap(A),
+            Item::Release(LSHIFT),
+            Item::Wait(3),
+            Item::Tap(B),
+            Item::Tap(LSHIFT),
+        ];
+        let bytes = encode_slot(&items, false, false).unwrap();
+        assert_eq!(bytes.len(), QUICK_MACRO_SIZE);
+        assert_eq!(&bytes[..8], &[HEAD_START, LSHIFT, A, LSHIFT, DELAY_FIRST + 2, B, LSHIFT, LSHIFT]);
+        assert_eq!(bytes[8], 0);
+        let decoded = decode_slot(&bytes).unwrap();
+        // 조합 키의 눌렀다 뗌은 누름과 뗌 두 항목으로 풀린다.
+        let mut expected = items[..5].to_vec();
+        expected.extend([Item::Press(LSHIFT), Item::Release(LSHIFT)]);
+        assert_eq!(decoded.items, expected);
+        assert!(!decoded.continues);
+        assert_eq!(decoded.used_bytes, encoded_len(&items, false).unwrap());
+    }
+
+    #[test]
+    fn resume_and_continue_set_the_head_and_the_next_mark() {
+        let bytes = encode_slot(&[Item::Tap(A)], true, true).unwrap();
+        assert_eq!(&bytes[..4], &[HEAD_CONTINUE, A, NEXT, 0]);
+        let decoded = decode_slot(&bytes).unwrap();
+        assert_eq!(decoded.format, SlotFormat::Continuation);
+        assert!(decoded.continues);
+    }
+
+    #[test]
+    fn long_waits_split_into_bytes_and_add_up_again() {
+        assert_eq!(wait_bytes(43), vec![DELAY_LAST]);
+        assert_eq!(wait_bytes(44), vec![DELAY_LAST, DELAY_FIRST]);
+        assert_eq!(wait_bytes(100), vec![DELAY_LAST, DELAY_LAST, DELAY_FIRST + 13]);
+        let bytes = encode_slot(&[Item::Tap(A), Item::Wait(100)], false, false).unwrap();
+        assert_eq!(decode_slot(&bytes).unwrap().items, vec![Item::Tap(A), Item::Wait(100)]);
+    }
+
+    #[test]
+    fn encoding_refuses_what_the_firmware_cannot_play() {
+        assert_eq!(encode_slot(&[Item::Press(A)], false, false), Err(EncodeError::SplitNonModifier(A)));
+        assert_eq!(encode_slot(&[Item::Wait(0)], false, false), Err(EncodeError::EmptyWait));
+        assert_eq!(encode_slot(&[Item::Tap(240)], false, false), Err(EncodeError::BadKey(240)));
+        let full = vec![Item::Tap(A); QUICK_MACRO_SIZE - 1];
+        assert!(encode_slot(&full, false, false).is_ok());
+        assert_eq!(
+            encode_slot(&full, false, true),
+            Err(EncodeError::TooLong { needed: QUICK_MACRO_SIZE + 1, max: QUICK_MACRO_SIZE })
+        );
+    }
+
+    #[test]
+    fn held_modifiers_must_be_released_unless_the_macro_continues() {
+        let press = [Item::Press(LSHIFT), Item::Tap(A)];
+        assert_eq!(check_held(&press, &[], false), Err(HeldError::HeldAtEnd(vec![LSHIFT])));
+        assert_eq!(check_held(&press, &[], true), Ok(vec![LSHIFT]));
+        assert_eq!(check_held(&[Item::Release(LSHIFT)], &[LSHIFT], false), Ok(vec![]));
+        assert_eq!(check_held(&[Item::Release(LSHIFT)], &[], false), Err(HeldError::NotPressed(LSHIFT)));
+        assert_eq!(check_held(&[Item::Tap(LSHIFT)], &[LSHIFT], true), Err(HeldError::PressedTwice(LSHIFT)));
+    }
+
+    #[test]
+    fn held_before_follows_the_chain_back_to_its_start() {
+        let mut data = vec![0u8; QUICK_MACRO_SIZE * 12];
+        put(&mut data, 2, &[HEAD_START, LSHIFT, A, NEXT]);
+        put(&mut data, 3, &[HEAD_CONTINUE, B, NEXT]);
+        put(&mut data, 4, &[HEAD_CONTINUE, LSHIFT]);
+        assert_eq!(held_before(&data, 2), Vec::<u8>::new());
+        assert_eq!(held_before(&data, 3), vec![LSHIFT]);
+        assert_eq!(held_before(&data, 4), vec![LSHIFT]);
+        // 앞 칸이 이어지지 않으면 넘어오는 키가 없다.
+        put(&mut data, 3, &[HEAD_CONTINUE, B]);
+        assert_eq!(held_before(&data, 4), Vec::<u8>::new());
     }
 }

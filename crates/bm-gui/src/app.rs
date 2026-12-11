@@ -230,6 +230,7 @@ impl App {
                     self.keymap.set_device(loaded.layout, loaded.keymap.clone());
                     self.dual.set_device(loaded.layout, loaded.dual_action.clone());
                     self.custom_macros.set_device(loaded.layout, loaded.custom_macros.clone());
+                    self.quick_macros.set_new_format(loaded.info.has_quick_macro_v2());
                     self.quick_macros.set_device(loaded.layout, Some(loaded.quick_macros.clone()));
                     self.loaded = Some(loaded);
                 }
