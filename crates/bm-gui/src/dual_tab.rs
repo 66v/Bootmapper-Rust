@@ -180,7 +180,9 @@ impl DualTab {
                                 ),
                             ),
                         };
-                        if is_changed && ui.small_button(tr!("이 쌍 되돌리기", "Revert this pair", "このペアを戻す")).clicked() {
+                        // 되돌리기 단추는 고치지 않은 쌍에도 보이지 않게 자리를 잡아 둔다. 열 너비가 바뀌지 않는다.
+                        let revert = egui::Button::new(tr!("이 쌍 되돌리기", "Revert this pair", "このペアを戻す")).small();
+                        if ui.add_visible(is_changed, revert).clicked() {
                             reverted = Some(pair);
                         }
                     });
@@ -205,18 +207,27 @@ impl DualTab {
                 let number = pair + 1;
                 let side_title = side.title();
                 let now = key_text(value);
-                ui.label(tr!(
-                    "Dual Act{number} · {side_title} · 지금 값: {now}",
-                    "Dual Act{number} · {side_title} · now: {now}",
-                    "Dual Act{number} · {side_title} · 現在の値: {now}"
-                ));
+                // 글 길이가 달라도 같은 높이(두 줄)를 차지해 아래 키 목록이 움직이지 않는다.
+                common::message_area(
+                    ui,
+                    2,
+                    Some(egui::RichText::new(tr!(
+                        "Dual Act{number} · {side_title} · 지금 값: {now}",
+                        "Dual Act{number} · {side_title} · now: {now}",
+                        "Dual Act{number} · {side_title} · 現在の値: {now}"
+                    ))),
+                );
             }
             None => {
-                ui.label(tr!(
-                    "왼쪽 표에서 바꿀 칸을 고르세요.",
-                    "Pick a cell to change in the table on the left.",
-                    "左の表で変更するセルを選んでください。"
-                ));
+                common::message_area(
+                    ui,
+                    2,
+                    Some(egui::RichText::new(tr!(
+                        "왼쪽 표에서 바꿀 칸을 고르세요.",
+                        "Pick a cell to change in the table on the left.",
+                        "左の表で変更するセルを選んでください。"
+                    ))),
+                );
             }
         }
         let allow = move |index: u8| match side {

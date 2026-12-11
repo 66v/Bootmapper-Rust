@@ -188,7 +188,7 @@ impl OptionsTab {
                         ui.horizontal(|ui| {
                             color(ui, &mut draft.colors[slot]);
                             ui.monospace(draft.colors[slot].to_string());
-                            if draft.colors[slot] != device.colors[slot] && ui.button(tr!("적용", "Apply", "適用")).clicked() {
+                            if apply_button(ui, draft.colors[slot] != device.colors[slot]) {
                                 apply(Setting::RgbColor { slot: slot as u8 + 1, color: draft.colors[slot] });
                             }
                         });
@@ -200,7 +200,7 @@ impl OptionsTab {
                         for slot in 0..draft.rainbow.len() {
                             color(ui, &mut draft.rainbow[slot]);
                         }
-                        if draft.rainbow != device.rainbow && ui.button(tr!("적용", "Apply", "適用")).clicked() {
+                        if apply_button(ui, draft.rainbow != device.rainbow) {
                             rainbow = Some(draft.rainbow);
                         }
                     });
@@ -228,7 +228,7 @@ impl OptionsTab {
                     ui.horizontal(|ui| {
                         color(ui, &mut draft.key_color);
                         ui.monospace(draft.key_color.to_string());
-                        if draft.key_color != device.key_color && ui.button(tr!("적용", "Apply", "適用")).clicked() {
+                        if apply_button(ui, draft.key_color != device.key_color) {
                             apply(Setting::KeyColor(draft.key_color));
                         }
                     });
@@ -309,4 +309,10 @@ impl OptionsTab {
             jobs.push(Job::WriteRainbow { path: path.clone(), colors });
         }
     }
+}
+
+/// 색을 바꿨을 때만 보이는 "적용" 단추. 바꾸지 않았을 때도 보이지 않게 자리를 잡아 둔다.
+/// 그래서 단추가 생기고 사라질 때 그 줄의 높이와 너비가 바뀌지 않는다. 눌렀으면 참이다.
+fn apply_button(ui: &mut egui::Ui, visible: bool) -> bool {
+    ui.add_visible(visible, egui::Button::new(tr!("적용", "Apply", "適用"))).clicked()
 }
