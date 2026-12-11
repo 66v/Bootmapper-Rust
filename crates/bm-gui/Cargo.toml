@@ -14,7 +14,9 @@ path = "src/main.rs"
 bm-core = { path = "../bm-core" }
 bm-hid = { path = "../bm-hid" }
 # 그리기는 OpenGL(glow)로 한다. 기본값인 wgpu 보다 의존성이 적고 빌드가 빠르다.
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+# clipboard: OS 클립보드를 쓴다. 빼면 화면 라이브러리가 프로그램 안에서만 통하는 클립보드를 써서,
+# 다른 프로그램에서 복사한 글을 붙여 넣지 못한다.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 rfd = { version = "0.18", default-features = false }
 bm-ops = { path = "../bm-ops" }
 # 화면을 그림 파일로 남길 때 쓴다. 화면 라이브러리가 이미 쓰는 크레이트라 새로 받는 것은 없다.
