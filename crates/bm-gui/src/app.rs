@@ -285,6 +285,7 @@ impl App {
             }
             Demo::QuickFile { slot, path: file } => {
                 self.quick_macros.demo_load(slot, &file);
+                self.quick_macros.demo_select_rows();
                 return;
             }
             Demo::Rename { text } => {
@@ -297,6 +298,7 @@ impl App {
             Demo::Macro { slot, text } => {
                 let tab = if self.tab == Tab::QuickMacro { &mut self.quick_macros } else { &mut self.custom_macros };
                 tab.demo_text(slot, &text);
+                tab.demo_select_rows();
                 tab.upload_job(&path)
             }
         };

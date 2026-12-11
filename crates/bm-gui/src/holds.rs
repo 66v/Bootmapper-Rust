@@ -142,12 +142,13 @@ fn tint(bars: &[Bar]) -> Option<Color32> {
 }
 
 /// 표의 한 칸에 그 줄의 막대들을 그린다. 막대 칸은 줄마다 같은 너비를 차지한다.
-pub fn paint_lanes(ui: &mut egui::Ui, map: &HoldMap, row: usize) {
+/// 돌려주는 값은 막대 자리의 응답이다. 누르면 그 줄을 고르는 데 쓴다.
+pub fn paint_lanes(ui: &mut egui::Ui, map: &HoldMap, row: usize) -> egui::Response {
     let width = LANE_WIDTH * map.lanes as f32;
     let height = ui.spacing().interact_size.y;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let Some(bars) = map.rows.get(row) else {
-        return;
+        return response;
     };
     // 줄 사이 간격까지 칠해야 위아래 줄의 막대가 끊기지 않고 이어진다.
     let gap = ui.spacing().item_spacing.y.max(4.0) / 2.0 + 1.0;
@@ -165,6 +166,7 @@ pub fn paint_lanes(ui: &mut egui::Ui, map: &HoldMap, row: usize) {
             ui.painter().circle_filled(egui::pos2(left + BAR_WIDTH / 2.0, rect.center().y), BAR_WIDTH * 0.9, bar.color);
         }
     }
+    response
 }
 
 #[cfg(test)]
