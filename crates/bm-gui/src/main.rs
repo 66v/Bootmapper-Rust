@@ -15,6 +15,7 @@ mod keymap_tab;
 mod macro_tab;
 mod options_tab;
 mod picker;
+mod rename;
 mod screenshot;
 mod worker;
 

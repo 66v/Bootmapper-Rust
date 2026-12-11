@@ -12,6 +12,8 @@
 //! - `BM_GUI_DEMO_QFILE=칸,파일` : 퀵 매크로 탭에 그 파일을 연 것처럼 넣고 그 칸을 고른다.
 //!   키보드의 내용 대신 만들어 둔 파일로 새 형식 칸을 볼 때 쓴다.
 //!
+//! - `BM_GUI_DEMO_RENAME=글` : 고른 키보드의 "이름 붙이기" 창을 그 글로 채워 띄운다. 저장하지 않는다.
+//!
 //! 그리고 필요하면 아래를 더한다.
 //!
 //! - `BM_GUI_DEMO_CONFIRM=1` : 올리기 전에 묻는 창을 띄운 채로 찍는다. (키맵만)
@@ -38,6 +40,8 @@ pub enum Demo {
     Dual { pair: usize, compound: u8, alone: u8 },
     Macro { slot: usize, text: String },
     QuickFile { slot: usize, path: String },
+    /// 이름 붙이기 창을 그 글로 채워 띄운다. 저장하지는 않는다.
+    Rename { text: String },
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +81,8 @@ fn demo_from_environment() -> Option<DemoPlan> {
     } else if let Ok(text) = std::env::var("BM_GUI_DEMO_MACRO") {
         let (slot, text) = text.split_once(',')?;
         Demo::Macro { slot: slot.trim().parse().ok()?, text: text.to_string() }
+    } else if let Ok(text) = std::env::var("BM_GUI_DEMO_RENAME") {
+        Demo::Rename { text }
     } else {
         return None;
     };
