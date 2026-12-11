@@ -24,18 +24,16 @@ Windows GNU 툴체인에서는 `build-gnu.cmd`로 빌드합니다.
 
 ```
 build-gnu.cmd
+test-gnu.cmd
 target\release\bootmapper.exe
 target\release\bm.exe list
 ```
 
-화면 프로그램이 쓰는 라이브러리들은 빌드할 때 `dlltool.exe`가 필요합니다. rustup이 함께 주는 `dlltool.exe`는 GNU 어셈블러가 있어야 동작하는데, 어셈블러는 함께 주지 않습니다. `build-gnu.cmd`는 같은 일을 하는 작은 프로그램(`tools/dlltool-shim`)을 먼저 빌드하고, 빌드하는 동안만 그것을 쓰게 합니다. 따로 깔 것은 없고 PATH도 바꾸지 않습니다.
+화면 프로그램이 쓰는 라이브러리들은 빌드할 때 `dlltool.exe`가 필요합니다. rustup이 함께 주는 `dlltool.exe`는 GNU 어셈블러가 있어야 동작하는데, 어셈블러는 함께 주지 않습니다. `build-gnu.cmd`와 `test-gnu.cmd`는 같은 일을 하는 작은 프로그램(`tools/dlltool-shim`)을 먼저 빌드하고, 빌드나 시험을 하는 동안만 그것을 쓰게 합니다. 따로 깔 것은 없고 PATH도 바꾸지 않습니다.
 
-MSVC 툴체인이나 다른 OS에서는 보조 프로그램 없이 `cargo build --release`로 빌드합니다. 명령줄 도구만 필요하면 어느 툴체인에서든 아래처럼 빌드합니다.
+명령줄 도구만 필요하면 보조 프로그램 없이 `cargo build --release -p bm-cli`로 빌드할 수 있습니다. MSVC 툴체인에서는 `cargo build --release`와 `cargo test`로 빌드하고 시험할 수 있을 것으로 보지만 확인하지 않았습니다.
 
-```
-cargo build --release -p bm-cli
-cargo test
-```
+**새 PC에서 Rust 설치부터 빌드·시험·실행까지의 자세한 순서는 [BUILD.md](BUILD.md)에 있습니다.**
 
 ## 릴리스
 
