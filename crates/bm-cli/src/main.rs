@@ -616,7 +616,12 @@ fn print_dual_action(table: &[u8]) {
 fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
     let (macro_kind, slot_size, title) = macro_shape(kind);
     for (index, slot) in data.chunks(slot_size).enumerate() {
-        let decoded = macros::decode(macro_kind, slot);
+        // 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.1.0)도 앞 칸에서 눌린 채 넘어온 키를 셈에 넣는다.
+        let decoded = if kind == Kind::QuickMacro {
+            macros::decode(macro_kind, slot)
+        } else {
+            macros::decode_after(macro_kind, slot, &macros::custom_held_before(data, index))
+        };
         // 펌웨어 2.0.0 에서 녹화한 새 형식 퀵 매크로.
         // 앞 칸에서 눌린 채 넘어온 조합 키를 셈에 넣어야 이어 쓴 칸의 뗌을 누름으로 잘못 읽지 않는다.
         let new_format = if kind == Kind::QuickMacro {
@@ -631,13 +636,19 @@ fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
         };
         let mut line = format!("{title}{:<2}: {steps:2}단계, {used:3}/{slot_size}바이트", index + 1);
         // 다음 칸으로 이어지는 칸은 조합 키를 다음 칸에서 뗄 수 있다.
-        let continues = new_format.as_ref().is_some_and(|slot| slot.continues);
+        let continues = new_format.as_ref().map_or(decoded.continues, |slot| slot.continues);
         if !held_at_end.is_empty() && !continues {
             let held: Vec<String> = held_at_end.iter().map(|&key| keys::label(key)).collect();
             line.push_str(&format!(", 눌린 채 끝나는 키: {}", held.join(" ")));
         }
         if new_format.is_none() && decoded.flag_mismatches > 0 {
             line.push_str(&format!(", 누름 표시가 순서와 다른 단계 {}개", decoded.flag_mismatches));
+        }
+        if new_format.is_none() && decoded.resume {
+            line.push_str(", 앞 칸에서 이어지는 칸(이 칸의 키로는 재생하지 않음)");
+        }
+        if new_format.is_none() && decoded.continues {
+            line.push_str(", 다음 칸으로 이어짐");
         }
         if let Some(slot) = &new_format {
             let waits: u32 = slot.items.iter().filter_map(quick::Item::wait_ms).sum();

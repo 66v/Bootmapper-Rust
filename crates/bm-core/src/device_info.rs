@@ -228,6 +228,11 @@ impl DeviceInfo {
         self.version >= crate::quick::FIRST_FIRMWARE
     }
 
+    /// 커스텀 매크로의 칸 이어 쓰기를 아는 펌웨어인가. (2.1.0 이상, `macros::Chain`)
+    pub fn has_custom_macro_chain(&self) -> bool {
+        self.version >= crate::macros::CUSTOM_CHAIN_FIRMWARE
+    }
+
     /// 퀵 매크로의 뒤 28바이트 영역을 쓰는 펌웨어인가. (1.5.0 이상)
     pub fn has_quick_macro_extra(&self) -> bool {
         self.version >= (1, 5, 0)

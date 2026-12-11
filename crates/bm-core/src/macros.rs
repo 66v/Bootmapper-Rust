@@ -78,7 +78,29 @@ pub struct Decoded {
     pub held_at_end: Vec<u8>,
     /// 커스텀 매크로에서, 저장된 누름 표시가 실제 순서와 다른 단계의 수.
     pub flag_mismatches: usize,
+    /// 앞 칸에서 이어지는 칸인가. 퀵 매크로 새 형식과, 커스텀 매크로(펌웨어 2.1.0)에 있다.
+    pub resume: bool,
+    /// 이 칸이 끝나면 다음 칸으로 이어지는가.
+    pub continues: bool,
 }
+
+/// 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.1.0). 키 자리에 퀵 매크로와 같은 표를 쓴다.
+///
+/// - 칸의 첫 쌍이 `(HEAD_CONTINUE, 0)` 이면 앞 칸에서 이어지는 칸이다. 그 칸의 키(CST MacN)로는 재생하지 않는다.
+/// - `(NEXT, 0)` 쌍에서 칸이 끝난다. 다음 칸이 이어지는 칸이면 그 칸의 머리 쌍 다음부터 이어서 재생한다.
+///
+/// 누름과 뗌은 칸을 넘어서도 나온 순서로 정한다. 그래서 앞 칸에서 누른 키를 다음 칸에서 뗄 수 있다.
+/// 2.0.0 이하 펌웨어는 이 표를 키로 보고 재생하므로, 그런 키보드에는 올리지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Chain<'a> {
+    /// 앞 칸에서 눌린 채 넘어온 키.
+    pub held_in: &'a [u8],
+    pub resume: bool,
+    pub continues: bool,
+}
+
+/// 커스텀 매크로의 칸 이어 쓰기를 아는 첫 펌웨어 버전.
+pub const CUSTOM_CHAIN_FIRMWARE: (u8, u8, u8) = (2, 1, 0);
 
 /// 매크로를 만들 수 없는 이유.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,14 +173,34 @@ pub fn decode(kind: MacroKind, slot: &[u8]) -> Decoded {
                 used_bytes: slot.used_bytes,
                 held_at_end: slot.held_at_end,
                 flag_mismatches: 0,
+                resume: slot.format == crate::quick::SlotFormat::Continuation,
+                continues: slot.continues,
             };
         }
     }
-    let mut decoded = Decoded::default();
-    let mut held: Vec<u8> = Vec::new();
+    decode_after(kind, slot, &[])
+}
 
-    for entry in slot.chunks_exact(kind.step_size()) {
+/// `decode` 와 같지만, 앞 칸에서 눌린 채 넘어온 키(`held_in`)를 셈에 넣는다. 커스텀 매크로의 이어지는 칸에 쓴다.
+/// 퀵 매크로의 새 형식은 풀지 않는다(`quick` 모듈).
+pub fn decode_after(kind: MacroKind, slot: &[u8], held_in: &[u8]) -> Decoded {
+    let mut decoded = Decoded::default();
+    let mut held: Vec<u8> = held_in.to_vec();
+
+    for (index, entry) in slot.chunks_exact(kind.step_size()).enumerate() {
         let key = entry[0];
+        if kind == MacroKind::Custom {
+            if index == 0 && key == crate::quick::HEAD_CONTINUE {
+                decoded.resume = true;
+                decoded.used_bytes += kind.step_size();
+                continue;
+            }
+            if key == crate::quick::NEXT {
+                decoded.continues = true;
+                decoded.used_bytes += kind.step_size();
+                break;
+            }
+        }
         if is_end(key) {
             break;
         }
@@ -193,13 +235,31 @@ pub fn decode(kind: MacroKind, slot: &[u8]) -> Decoded {
 /// 칸 크기를 넘으면 만들지 않는다. 예전 클라이언트는 넘친 만큼 뒤 매크로를 모두 밀어냈다. (버그 목록 C-03)
 /// 눌린 채 끝나는 키가 있어도 만들지 않는다.
 pub fn encode(kind: MacroKind, steps: &[MacroStep], capacity: usize) -> Result<Vec<u8>, MacroError> {
-    let needed = steps.len() * kind.step_size();
+    encode_chained(kind, steps, capacity, Chain::default())
+}
+
+/// `encode` 와 같지만 커스텀 매크로의 칸 이어 쓰기(`Chain`)를 함께 적는다.
+///
+/// 다음 칸으로 이어지면 눌린 채 끝나는 키가 있어도 된다. 다음 칸에서 뗀다.
+/// 퀵 매크로에는 이어 쓰기를 적지 않는다(새 형식은 `quick::encode_slot`).
+pub fn encode_chained(
+    kind: MacroKind,
+    steps: &[MacroStep],
+    capacity: usize,
+    chain: Chain<'_>,
+) -> Result<Vec<u8>, MacroError> {
+    let chain = if kind == MacroKind::Custom { chain } else { Chain::default() };
+    let marks = usize::from(chain.resume) + usize::from(chain.continues);
+    let needed = (steps.len() + marks) * kind.step_size();
     if needed > capacity {
         return Err(MacroError::TooLong { needed, capacity });
     }
 
-    let mut held: Vec<u8> = Vec::new();
+    let mut held: Vec<u8> = chain.held_in.to_vec();
     let mut slot = Vec::with_capacity(capacity);
+    if chain.resume {
+        slot.extend_from_slice(&[crate::quick::HEAD_CONTINUE, 0]);
+    }
     for (position, step) in steps.iter().enumerate() {
         if !keys::is_macro_key(step.key) {
             return Err(MacroError::InvalidKey { position, key: step.key });
@@ -228,7 +288,9 @@ pub fn encode(kind: MacroKind, steps: &[MacroStep], capacity: usize) -> Result<V
             }
         }
     }
-    if let Some(&key) = held.first() {
+    if chain.continues {
+        slot.extend_from_slice(&[crate::quick::NEXT, 0]);
+    } else if let Some(&key) = held.first() {
         return Err(MacroError::KeyLeftHeld { key });
     }
 
@@ -550,6 +612,112 @@ pub fn steps_from_actions(actions: &[Action]) -> Vec<MacroStep> {
         }
     }
     steps
+}
+
+/// 커스텀 매크로 12칸 가운데 칸 이어 쓰기(펌웨어 2.1.0)를 쓰는 칸이 있는가.
+pub fn uses_custom_chain(data: &[u8]) -> bool {
+    data.chunks(crate::layout::CUSTOM_MACRO_SIZE).any(|slot| {
+        let decoded = decode(MacroKind::Custom, slot);
+        decoded.resume || decoded.continues
+    })
+}
+
+/// `slot` 번 커스텀 매크로 칸이 앞 칸에서 이어지는 칸일 때, 앞 칸들에서 눌린 채 넘어오는 키.
+///
+/// 이어지는 칸들을 거슬러 올라가 시작 칸을 찾고, 거기서부터 차례로 풀어서 구한다. 중간에 이어지지 않으면 빈 목록이다.
+pub fn custom_held_before(data: &[u8], slot: usize) -> Vec<u8> {
+    let size = crate::layout::CUSTOM_MACRO_SIZE;
+    let bytes = |index: usize| data.get(index * size..(index + 1) * size);
+    let mut start = slot;
+    while start > 0 && bytes(start).is_some_and(|slot| slot.first() == Some(&crate::quick::HEAD_CONTINUE)) {
+        start -= 1;
+    }
+    let mut held = Vec::new();
+    for index in start..slot {
+        let Some(slot) = bytes(index) else {
+            return Vec::new();
+        };
+        let decoded = decode_after(MacroKind::Custom, slot, &held);
+        if !decoded.continues {
+            return Vec::new();
+        }
+        held = decoded.held_at_end;
+    }
+    held
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+    use crate::keys;
+    use crate::layout::CUSTOM_MACRO_SIZE;
+
+    const A: u8 = 4;
+
+    #[test]
+    fn a_key_pressed_in_one_slot_is_released_in_the_next() {
+        let first = [MacroStep::press(keys::LSHIFT), MacroStep::press(A), MacroStep::release(A)];
+        let chain = Chain { continues: true, ..Chain::default() };
+        let one = encode_chained(MacroKind::Custom, &first, CUSTOM_MACRO_SIZE, chain).unwrap();
+        // 끝에 (NEXT, 0) 쌍이 붙는다.
+        assert_eq!(&one[6..10], &[crate::quick::NEXT, 0, 0, 0]);
+
+        let held = [keys::LSHIFT];
+        let second = [MacroStep::release(keys::LSHIFT).with_delay(3)];
+        let chain = Chain { held_in: &held, resume: true, continues: false };
+        let two = encode_chained(MacroKind::Custom, &second, CUSTOM_MACRO_SIZE, chain).unwrap();
+        // 맨 앞에 (HEAD_CONTINUE, 0) 쌍이 오고, Shift 는 뗌으로 적힌다(누름 표시 없음).
+        assert_eq!(&two[..4], &[crate::quick::HEAD_CONTINUE, 0, keys::LSHIFT, 3]);
+
+        let mut data = vec![0u8; CUSTOM_MACRO_SIZE * 12];
+        data[..CUSTOM_MACRO_SIZE].copy_from_slice(&one);
+        data[CUSTOM_MACRO_SIZE..CUSTOM_MACRO_SIZE * 2].copy_from_slice(&two);
+        assert!(uses_custom_chain(&data));
+        assert_eq!(custom_held_before(&data, 1), vec![keys::LSHIFT]);
+        assert_eq!(custom_held_before(&data, 0), Vec::<u8>::new());
+
+        let decoded = decode_after(MacroKind::Custom, &two, &custom_held_before(&data, 1));
+        assert!(decoded.resume && !decoded.continues);
+        assert_eq!(decoded.steps, second.to_vec());
+        assert_eq!(decoded.used_bytes, 4);
+        assert!(decoded.held_at_end.is_empty());
+
+        let first_decoded = decode(MacroKind::Custom, &one);
+        assert!(first_decoded.continues);
+        assert_eq!(first_decoded.held_at_end, vec![keys::LSHIFT]);
+        assert_eq!(first_decoded.used_bytes, 8);
+    }
+
+    #[test]
+    fn without_continue_a_held_key_is_still_refused() {
+        let steps = [MacroStep::press(keys::LSHIFT)];
+        assert_eq!(
+            encode_chained(MacroKind::Custom, &steps, CUSTOM_MACRO_SIZE, Chain::default()),
+            Err(MacroError::KeyLeftHeld { key: keys::LSHIFT })
+        );
+    }
+
+    #[test]
+    fn the_marks_count_against_the_slot_size() {
+        let steps: Vec<MacroStep> = (0..41).flat_map(|_| [MacroStep::press(A), MacroStep::release(A)]).collect();
+        assert_eq!(steps.len(), 82);
+        let both = Chain { resume: true, continues: true, ..Chain::default() };
+        assert!(encode_chained(MacroKind::Custom, &steps, CUSTOM_MACRO_SIZE, both).is_ok());
+        let more: Vec<MacroStep> = steps.iter().copied().chain([MacroStep::press(A), MacroStep::release(A)]).collect();
+        assert_eq!(
+            encode_chained(MacroKind::Custom, &more, CUSTOM_MACRO_SIZE, both),
+            Err(MacroError::TooLong { needed: 172, capacity: CUSTOM_MACRO_SIZE })
+        );
+    }
+
+    #[test]
+    fn a_chain_broken_in_the_middle_carries_nothing() {
+        let mut data = vec![0u8; CUSTOM_MACRO_SIZE * 12];
+        // 1번 칸은 Shift 를 누른 채 끝나지만 이어지지 않고, 2번 칸이 이어지는 칸이라고만 적혀 있다.
+        data[..2].copy_from_slice(&[keys::LSHIFT, 0x80]);
+        data[CUSTOM_MACRO_SIZE..CUSTOM_MACRO_SIZE + 2].copy_from_slice(&[crate::quick::HEAD_CONTINUE, 0]);
+        assert!(custom_held_before(&data, 1).is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,12 @@
 //! "다음 칸을 이어서 재생"을 넣는다. 고친 칸은 새 형식으로 저장한다. 다만 새 형식은 조합 키만
 //! 누름과 뗌을 나눌 수 있으므로, 다른 키를 누름·뗌으로 나눈 칸은 (쉼과 이어 쓰기가 없을 때만)
 //! 예전 형식으로 저장한다. 펌웨어가 2.0.0 보다 낮으면 새 형식 칸은 보기만 한다.
+//!
+//! 커스텀 매크로는 펌웨어 2.1.0 부터 칸 이어 쓰기("앞 칸에서 이어서 시작", "다음 칸을 이어서 재생")를
+//! 넣을 수 있다(`macros::Chain`). 쉼은 원래 줄마다 0.1초 단위로 넣으므로 따로 없다.
+//!
+//! 조합 키(Ctrl·Shift·Alt·GUI)는 거의 언제나 누른 채 다른 키를 친다. 그래서 눌렀다 떼는 조합 키 줄의
+//! 동작 칸을 누르면 누름 줄과 뗌 줄 두 줄로 나눈다.
 
 use bm_core::keys::{self, KeyKind};
 use bm_core::layout::{
@@ -54,7 +60,8 @@ pub struct MacroTab {
     resume: bool,
     /// 고른 칸이 끝나면 다음 칸을 이어서 재생하는가(끝의 `NEXT`). 퀵 매크로 새 형식만.
     continues: bool,
-    /// 키보드의 펌웨어가 퀵 매크로 새 형식을 아는가(2.0.0 이상). 그래야 새 형식 칸을 고치고 올린다.
+    /// 키보드의 펌웨어가 새 기능을 아는가. 퀵 매크로는 새 형식(2.0.0 이상), 커스텀 매크로는 칸 이어 쓰기
+    /// (2.1.0 이상)다. 그래야 그 기능이 든 칸을 고치고 올린다.
     new_format: bool,
     /// `rows` 를 바이트로 바꾸지 못한 이유. 있는 동안에는 `rows` 가 바이트에 반영되지 않은 상태다.
     row_error: Option<String>,
@@ -223,7 +230,8 @@ impl MacroTab {
         &self.buffer.edited[slot * size..(slot + 1) * size]
     }
 
-    /// 키보드의 펌웨어가 퀵 매크로 새 형식을 아는지 알려 준다. (`DeviceInfo::has_quick_macro_v2`)
+    /// 키보드의 펌웨어가 새 기능을 아는지 알려 준다. 퀵 매크로는 `DeviceInfo::has_quick_macro_v2`,
+    /// 커스텀 매크로는 `DeviceInfo::has_custom_macro_chain` 이다.
     pub fn set_new_format(&mut self, supported: bool) {
         self.new_format = supported;
     }
@@ -231,6 +239,31 @@ impl MacroTab {
     /// 퀵 매크로를 새 형식으로 고칠 수 있는가.
     fn edits_new_format(&self) -> bool {
         self.kind == MacroKind::Quick && self.new_format
+    }
+
+    /// 칸 이어 쓰기("앞 칸에서 이어서 시작", "다음 칸을 이어서 재생")를 넣을 수 있는가.
+    fn can_chain(&self) -> bool {
+        self.new_format
+    }
+
+    /// `slot` 번 칸이 앞 칸에서 이어지는 칸일 때, 앞 칸들에서 눌린 채 넘어오는 키.
+    fn held_before(&self, slot: usize) -> Vec<u8> {
+        match self.kind {
+            MacroKind::Custom => macros::custom_held_before(&self.buffer.edited, slot),
+            MacroKind::Quick => quick::held_before(&self.buffer.edited, slot),
+        }
+    }
+
+    /// `slot` 번 칸이 "앞 칸에서 이어서 시작"인가. 다음 칸이 없으면 거짓이다.
+    fn slot_resumes(&self, slot: usize) -> bool {
+        if slot >= self.slot_count() {
+            return false;
+        }
+        let bytes = self.slot_bytes(slot);
+        match self.kind {
+            MacroKind::Custom => bytes.first() == Some(&quick::HEAD_CONTINUE),
+            MacroKind::Quick => quick::format_of(bytes) == SlotFormat::Continuation,
+        }
     }
 
     pub fn set_device(&mut self, layout: Option<BoardLayout>, data: Option<Vec<u8>>) {
@@ -257,8 +290,9 @@ impl MacroTab {
                     (rows_from_items(&decoded.items), decoded.format == SlotFormat::Continuation, decoded.continues)
                 }
                 None => {
-                    let steps = macros::decode(self.kind, self.slot_bytes(slot)).steps;
-                    (macros::actions(&steps).into_iter().map(Row::Key).collect(), false, false)
+                    let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
+                    let rows = macros::actions(&decoded.steps).into_iter().map(Row::Key).collect();
+                    (rows, decoded.resume, decoded.continues)
                 }
             },
             None => (Vec::new(), false, false),
@@ -337,24 +371,24 @@ impl MacroTab {
     /// 나눈 줄이 있으면 새 형식으로는 못 적으므로, 쉼과 이어 쓰기가 없을 때만 예전 형식으로 만든다.
     fn encode_rows(&self, slot: usize) -> Result<Vec<u8>, String> {
         let size = self.slot_size();
+        if self.resume && slot == 0 {
+            return Err(tr!(
+                "첫 칸은 앞 칸에서 이어질 수 없습니다.",
+                "The first slot cannot resume from a previous slot.",
+                "最初のスロットは前のスロットから続けられません。"
+            ));
+        }
+        if self.continues && slot + 1 >= self.slot_count() {
+            return Err(tr!(
+                "마지막 칸은 다음 칸으로 이어질 수 없습니다.",
+                "The last slot cannot continue into a next slot.",
+                "最後のスロットは次のスロットに続けられません。"
+            ));
+        }
         if self.edits_new_format() {
             if self.rows.is_empty() && !self.resume && !self.continues {
                 // 펌웨어처럼 아무것도 없으면 칸을 비운다.
                 return Ok(vec![0; size]);
-            }
-            if self.resume && slot == 0 {
-                return Err(tr!(
-                    "첫 칸은 앞 칸에서 이어질 수 없습니다.",
-                    "The first slot cannot resume from a previous slot.",
-                    "最初のスロットは前のスロットから続けられません。"
-                ));
-            }
-            if self.continues && slot + 1 >= self.slot_count() {
-                return Err(tr!(
-                    "마지막 칸은 다음 칸으로 이어질 수 없습니다.",
-                    "The last slot cannot continue into a next slot.",
-                    "最後のスロットは次のスロットに続けられません。"
-                ));
             }
             let items = items_from_rows(&self.rows);
             let split = items.iter().find_map(|item| match *item {
@@ -384,7 +418,13 @@ impl MacroTab {
                 Row::Wait(_) => None,
             })
             .collect();
-        macros::encode(self.kind, &macros::steps_from_actions(&actions), size).map_err(|error| error.to_string())
+        let steps = macros::steps_from_actions(&actions);
+        if self.kind == MacroKind::Custom && (self.resume || self.continues) {
+            let held_in = if self.resume { self.held_before(slot) } else { Vec::new() };
+            let chain = macros::Chain { held_in: &held_in, resume: self.resume, continues: self.continues };
+            return macros::encode_chained(self.kind, &steps, size, chain).map_err(|error| error.to_string());
+        }
+        macros::encode(self.kind, &steps, size).map_err(|error| error.to_string())
     }
 
     /// 고른 줄 바로 뒤에, 고른 줄이 없으면 맨 뒤에 줄들을 넣는다.
@@ -420,7 +460,7 @@ impl MacroTab {
 
     /// "앞 칸에서 이어서 시작"을 켜거나 끈다.
     fn set_resume(&mut self, on: bool) {
-        if self.edits_new_format() && self.resume != on {
+        if (self.can_chain() || !on) && self.resume != on {
             self.resume = on;
             self.commit();
         }
@@ -428,7 +468,7 @@ impl MacroTab {
 
     /// "다음 칸을 이어서 재생"을 켜거나 끈다.
     fn set_continues(&mut self, on: bool) {
-        if self.edits_new_format() && self.continues != on {
+        if (self.can_chain() || !on) && self.continues != on {
             self.continues = on;
             self.commit();
         }
@@ -456,10 +496,22 @@ impl MacroTab {
     }
 
     /// 그 줄의 동작을 다음 것으로 바꾼다. (`next_action`). 쉼 줄은 바꾸지 않는다.
+    ///
+    /// 눌렀다 떼는 조합 키 줄은 누름으로 바꾸고 바로 아래에 같은 키의 뗌 줄을 넣는다. 쉬는 시간은 뗌 쪽에
+    /// 남는다. 누름 줄을 골라 두므로, 이어서 고르는 키는 누름과 뗌 사이에 들어간다.
     fn cycle_action(&mut self, row: usize) {
         let Some(Row::Key(action)) = self.rows.get_mut(row) else {
             return;
         };
+        if let Action::Tap { key, delay } = *action {
+            if is_modifier(key) {
+                *action = Action::Press { key, delay: 0 };
+                self.rows.insert(row + 1, Row::Key(Action::Release { key, delay }));
+                self.select_only(row);
+                self.commit();
+                return;
+            }
+        }
         *action = next_action(*action);
         self.commit();
     }
@@ -546,6 +598,15 @@ impl MacroTab {
             self.clear_selection();
             let _ = self.insert_text(text);
             self.commit();
+        }
+    }
+
+    /// 개발용. `BM_GUI_DEMO_CHAIN` 이 있으면 펌웨어가 칸 이어 쓰기를 아는 것처럼 하고, 고른 칸에
+    /// "다음 칸을 이어서 재생"을 켠다. 키보드의 펌웨어가 낮아도 그 화면을 찍어 볼 수 있다. (`screenshot` 모듈 참고)
+    pub fn demo_chain(&mut self) {
+        if std::env::var_os("BM_GUI_DEMO_CHAIN").is_some() {
+            self.new_format = true;
+            self.set_continues(true);
         }
     }
 
@@ -750,8 +811,8 @@ impl MacroTab {
             ui.vertical(|ui| {
                 ui.set_width(PICKER_WIDTH);
                 let enabled = self.selected.is_some() && !self.selected_is_read_only();
-                if self.edits_new_format() {
-                    self.quick_actions(ui, enabled);
+                if self.can_chain() {
+                    self.chain_actions(ui, enabled);
                 }
                 if let Some(key) = picker::show(ui, &mut self.filter, enabled, keys::is_macro_key, None) {
                     self.insert_key(key);
@@ -784,19 +845,24 @@ impl MacroTab {
         }
     }
 
-    /// 오른쪽 위의 "퀵 매크로 동작": 쉼, 앞 칸에서 이어서 시작, 다음 칸을 이어서 재생.
-    fn quick_actions(&mut self, ui: &mut egui::Ui, enabled: bool) {
+    /// 오른쪽 위의 매크로 동작: 앞 칸에서 이어서 시작, 다음 칸을 이어서 재생. 퀵 매크로는 쉼도 있다.
+    fn chain_actions(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let slot = self.selected.unwrap_or(0);
-        ui.strong(tr!("퀵 매크로 동작", "Quick macro actions", "クイックマクロの動作"));
+        ui.strong(match self.kind {
+            MacroKind::Custom => tr!("커스텀 매크로 동작", "Custom macro actions", "カスタムマクロの動作"),
+            MacroKind::Quick => tr!("퀵 매크로 동작", "Quick macro actions", "クイックマクロの動作"),
+        });
         ui.horizontal_wrapped(|ui| {
-            let wait = egui::Button::new(tr!("쉼 0.5초", "Wait 0.5 s", "待ち 0.5 秒"));
-            let wait_hint = tr!(
-                "고른 줄 뒤에 0.5초 쉼을 넣습니다. 바로 앞 줄이 쉼이면 0.5초 늘립니다.",
-                "Adds a 0.5 s wait after the selected row. If the row before is a wait, it grows by 0.5 s.",
-                "選んだ行の後に 0.5 秒の待ちを入れます。直前の行が待ちなら 0.5 秒延ばします。"
-            );
-            if ui.add_enabled(enabled, wait).on_hover_text(wait_hint).clicked() {
-                self.insert_wait();
+            if self.edits_new_format() {
+                let wait = egui::Button::new(tr!("쉼 0.5초", "Wait 0.5 s", "待ち 0.5 秒"));
+                let wait_hint = tr!(
+                    "고른 줄 뒤에 0.5초 쉼을 넣습니다. 바로 앞 줄이 쉼이면 0.5초 늘립니다.",
+                    "Adds a 0.5 s wait after the selected row. If the row before is a wait, it grows by 0.5 s.",
+                    "選んだ行の後に 0.5 秒の待ちを入れます。直前の行が待ちなら 0.5 秒延ばします。"
+                );
+                if ui.add_enabled(enabled, wait).on_hover_text(wait_hint).clicked() {
+                    self.insert_wait();
+                }
             }
             let resume = egui::Button::new(tr!("앞 칸에서 이어서 시작", "Resume from previous", "前のスロットから続ける"));
             let resume_hint = tr!(
@@ -826,23 +892,30 @@ impl MacroTab {
         let changed_color = ui.visuals().warn_fg_color;
         let size = self.slot_size();
         let mut picked = None;
+        let mut any_chain = false;
         for slot in 0..self.slot_count() {
-            let decoded = macros::decode(self.kind, self.slot_bytes(slot));
-            let new_format = self.new_format_slot(slot);
             // 가운데 편집 화면과 같은 단위(줄)로 센다.
-            let rows = match &new_format {
-                Some(slot) => slot.items.len(),
-                None => macros::actions(&decoded.steps).len(),
+            let (rows, used, resume, continues) = match self.new_format_slot(slot) {
+                Some(decoded) => (
+                    decoded.items.len(),
+                    decoded.used_bytes,
+                    decoded.format == SlotFormat::Continuation,
+                    decoded.continues,
+                ),
+                None => {
+                    let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
+                    (macros::actions(&decoded.steps).len(), decoded.used_bytes, decoded.resume, decoded.continues)
+                }
             };
             let mut tags = Vec::new();
-            if new_format.as_ref().is_some_and(|slot| slot.format == SlotFormat::Continuation) {
+            if resume {
                 tags.push(resume_tag());
             }
-            if new_format.as_ref().is_some_and(|slot| slot.continues) {
+            if continues {
                 tags.push(continue_tag());
             }
+            any_chain |= !tags.is_empty();
             let title = self.slot_title(slot);
-            let used = new_format.as_ref().map_or(decoded.used_bytes, |slot| slot.used_bytes);
             let mut text = egui::RichText::new(tr!(
                 "{title:<8} {rows:>3}줄 {used:>3}/{size}",
                 "{title:<8} {rows:>3} rows {used:>3}/{size}",
@@ -877,7 +950,7 @@ impl MacroTab {
         }
         ui.add_space(8.0);
         ui.weak(tr!("칸을 고르면 그 칸의 내용이 보입니다.", "Pick a slot to see its contents.", "スロットを選ぶと内容が表示されます。"));
-        if self.kind == MacroKind::Quick {
+        if self.kind == MacroKind::Quick || self.can_chain() || any_chain {
             let resume = resume_tag();
             let next = continue_tag();
             ui.weak(tr!(
@@ -1015,6 +1088,12 @@ impl MacroTab {
                 })
                 .sum::<usize>()
                 * self.kind.step_size()
+                // 커스텀 매크로의 이어 쓰기 표도 한 쌍씩 차지한다.
+                + if self.kind == MacroKind::Custom {
+                    (usize::from(self.resume) + usize::from(self.continues)) * self.kind.step_size()
+                } else {
+                    0
+                }
         };
         let used = if self.edits_new_format() {
             quick::encoded_len(&items_from_rows(&self.rows), self.continues).unwrap_or_else(|_| legacy_used())
@@ -1076,14 +1155,14 @@ impl MacroTab {
         ui.add_space(4.0);
 
         if self.resume {
-            let previous = slot;
+            let previous = self.slot_title(slot.saturating_sub(1));
             ui.horizontal(|ui| {
                 ui.colored_label(
                     ui.visuals().hyperlink_color,
                     tr!(
-                        "앞 칸(Macro{previous})에 이어서 재생됩니다. 이 칸의 키로는 재생하지 않습니다.",
-                        "Plays as the continuation of Macro{previous}. This slot's own key does not play it.",
-                        "Macro{previous} の続きとして再生されます。このスロットのキーでは再生しません。"
+                        "앞 칸({previous})에 이어서 재생됩니다. 이 칸의 키로는 재생하지 않습니다.",
+                        "Plays as the continuation of {previous}. This slot's own key does not play it.",
+                        "{previous} の続きとして再生されます。このスロットのキーでは再生しません。"
                     ),
                 );
                 if ui.small_button(tr!("빼기", "Remove", "外す")).clicked() {
@@ -1107,7 +1186,7 @@ impl MacroTab {
             })
             .collect();
         let map = holds::build(&edges);
-        let has_header = with_delay && !self.rows.is_empty();
+        let has_header = !self.rows.is_empty();
         // 표의 줄 번호에는 머리 줄이 들어 있으므로 그만큼 밀어서 맞춘다.
         // 고른 줄은 바탕을 고르기 색으로 칠한다. 눌림 구간의 색보다 앞선다.
         let selected_fill = ui.visuals().selection.bg_fill.gamma_multiply(0.45);
@@ -1132,9 +1211,9 @@ impl MacroTab {
                 ));
             } else {
                 ui.weak(tr!(
-                    "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 키 이름 오른쪽 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다.",
-                    "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the cell right of a key name to cycle Press, Release, and press-and-release.",
-                    "行を押すと選びます。Shift で範囲、Ctrl で 1 行ずつ追加します。キー名の右のセルを押すと、押す → 離す → 押して離す の順に変わります。"
+                    "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 동작 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다. 조합 키는 누름과 뗌 두 줄로 나뉩니다.",
+                    "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the action cell to cycle Press, Release, and press-and-release. A modifier splits into a Press row and a Release row.",
+                    "行を押すと選びます。Shift で範囲、Ctrl で 1 行ずつ追加します。動作のセルを押すと、押す → 離す → 押して離す の順に変わります。修飾キーは押す行と離す行の 2 行に分かれます。"
                 ));
             }
             let grid = egui::Grid::new("macro-rows-grid")
@@ -1145,9 +1224,13 @@ impl MacroTab {
                 if has_header {
                     ui.label("");
                     ui.label("");
-                    ui.label("");
-                    ui.label("");
-                    ui.weak(tr!("쉬는 시간 (0.1초 단위)", "Delay (in 0.1 s)", "待ち時間 (0.1 秒単位)"));
+                    ui.weak(tr!("키 이름", "Key", "キー"));
+                    ui.weak(tr!("동작 (기본: 눌렀다 뗌)", "Action (default: press and release)", "動作 (既定: 押して離す)"));
+                    if with_delay {
+                        ui.weak(tr!("쉬는 시간 (0.1초 단위)", "Delay (in 0.1 s)", "待ち時間 (0.1 秒単位)"));
+                    } else {
+                        ui.label("");
+                    }
                     ui.end_row();
                 }
                 // 줄의 어느 곳을 눌러도 그 줄을 고른다. 동작 칸과 시간 칸은 제 일을 한다.
@@ -1210,11 +1293,18 @@ impl MacroTab {
                     let kind = egui::Button::new(text)
                         .frame_when_inactive(false)
                         .min_size(egui::vec2(ACTION_CELL_WIDTH, 0.0));
-                    let hint = tr!(
-                        "누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다",
-                        "Click to cycle Press → Release → press-and-release",
-                        "押すと 押す → 離す → 押して離す の順に変わります"
-                    );
+                    let hint = match *action {
+                        Action::Tap { key, .. } if is_modifier(key) => tr!(
+                            "누르면 누름과 뗌 두 줄로 나뉩니다. 사이에 넣을 키를 이어서 고르세요",
+                            "Click to split into a Press row and a Release row, then pick the keys to go between them",
+                            "押すと 押す行と離す行の 2 行に分かれます。間に入れるキーを続けて選んでください"
+                        ),
+                        _ => tr!(
+                            "누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다",
+                            "Click to cycle Press → Release → press-and-release",
+                            "押すと 押す → 離す → 押して離す の順に変わります"
+                        ),
+                    };
                     let kind = ui.add(kind).on_hover_text(hint);
                     if kind.clicked() {
                         cycled_row = Some(index);
@@ -1242,33 +1332,28 @@ impl MacroTab {
                 }
             });
             if self.continues {
-                let next = slot + 2;
+                let next = self.slot_title(slot + 1);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         ui.visuals().hyperlink_color,
                         tr!(
-                            "이 칸이 끝나면 다음 칸(Macro{next})을 이어서 재생합니다.",
-                            "After this slot, Macro{next} plays too.",
-                            "このスロットの後に Macro{next} も再生します。"
+                            "이 칸이 끝나면 다음 칸({next})을 이어서 재생합니다.",
+                            "After this slot, {next} plays too.",
+                            "このスロットの後に {next} も再生します。"
                         ),
                     );
                     if ui.small_button(tr!("빼기", "Remove", "外す")).clicked() {
                         self.set_continues(false);
                     }
                 });
-                let next_resumes = self
-                    .buffer
-                    .edited
-                    .get((slot + 1) * QUICK_MACRO_SIZE..(slot + 2) * QUICK_MACRO_SIZE)
-                    .is_some_and(|bytes| quick::format_of(bytes) == SlotFormat::Continuation);
-                if !next_resumes {
+                if !self.slot_resumes(slot + 1) {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         tr!(
-                            "Macro{next} 이(가) \"앞 칸에서 이어서 시작\"이 아니어서 여기서 멈춥니다.",
-                            "Macro{next} is not set to \"Resume from previous\", so playback stops here.",
-                            "Macro{next} が「前のスロットから続ける」ではないため、ここで止まります。"
+                            "{next} 이(가) \"앞 칸에서 이어서 시작\"이 아니어서 여기서 멈춥니다.",
+                            "{next} is not set to \"Resume from previous\", so playback stops here.",
+                            "{next} が「前のスロットから続ける」ではないため、ここで止まります。"
                         ),
                     );
                 }
@@ -1560,7 +1645,7 @@ mod tests {
     fn a_key_left_held_is_not_written_and_blocks_leaving_the_slot() {
         let mut tab = tab(MacroKind::Custom);
         tab.select(0);
-        tab.insert_key(keys::LSHIFT);
+        tab.insert_key(4);
         assert!(tab.row_error.is_none());
         let last_valid = tab.slot_bytes(0).to_vec();
 
@@ -1573,7 +1658,7 @@ mod tests {
         assert!(tab.has_edits());
 
         // 뗌 줄을 더하면 형식이 맞아 반영된다.
-        tab.insert_key(keys::LSHIFT);
+        tab.insert_key(4);
         tab.cycle_action(1);
         tab.cycle_action(1);
         assert_eq!(labels(&tab).len(), 2);
@@ -1592,6 +1677,103 @@ mod tests {
         assert_eq!(press, Action::Press { key: 4, delay: 3 });
         assert_eq!(release, Action::Release { key: 4, delay: 3 });
         assert_eq!(next_action(release), tap);
+    }
+
+    #[test]
+    fn a_modifier_tap_splits_into_press_and_release() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_key(keys::LSHIFT);
+        let Row::Key(action) = &mut tab.rows[0] else { panic!("키 줄이어야 한다") };
+        *action_delay(action) = 7;
+
+        tab.cycle_action(0);
+
+        // 쉬는 시간은 뗌 쪽에 남고, 누름 줄이 골라져 있어 다음 키는 그 사이에 들어간다.
+        assert_eq!(
+            tab.rows,
+            [
+                Row::Key(Action::Press { key: keys::LSHIFT, delay: 0 }),
+                Row::Key(Action::Release { key: keys::LSHIFT, delay: 7 }),
+            ]
+        );
+        assert_eq!(tab.selection, [0]);
+        assert!(tab.row_error.is_none());
+        tab.insert_key(4);
+        assert_eq!(labels(&tab), ["LShift [down]", "A", "LShift [up] +0.7s"]);
+
+        // 나뉜 뒤에는 예전처럼 누름 → 뗌 → 눌렀다 뗌 순서로 바뀐다.
+        tab.cycle_action(0);
+        assert!(matches!(tab.rows[0], Row::Key(Action::Release { .. })));
+        assert_eq!(tab.rows.len(), 3);
+    }
+
+    #[test]
+    fn other_keys_still_cycle_in_place() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_key(4);
+        tab.cycle_action(0);
+        assert_eq!(tab.rows, [Row::Key(Action::Press { key: 4, delay: 0 })]);
+    }
+
+    fn custom_tab_with_chain() -> MacroTab {
+        let mut tab = tab(MacroKind::Custom);
+        tab.set_new_format(true);
+        tab
+    }
+
+    #[test]
+    fn custom_macros_chain_two_slots_with_a_held_modifier() {
+        let mut tab = custom_tab_with_chain();
+        tab.select(0);
+        tab.insert_key(keys::LSHIFT);
+        tab.cycle_action(0);
+        tab.select_only(1);
+        tab.delete_selected_rows(); // Shift 누름만 남긴다
+        tab.insert_key(4);
+        assert!(tab.row_error.is_some(), "이어지지 않으면 눌린 채 끝나서 안 된다");
+        tab.set_continues(true);
+        assert!(tab.row_error.is_none(), "{:?}", tab.row_error);
+        assert_eq!(tab.slot_bytes(0)[..8], [keys::LSHIFT, 0x80, 4, 0x80, 4, 0, quick::NEXT, 0]);
+
+        tab.select(1);
+        tab.set_resume(true);
+        tab.insert_key(keys::LSHIFT);
+        tab.cycle_action(0);
+        tab.select_only(0);
+        tab.delete_selected_rows(); // Shift 뗌만 남긴다
+        assert!(tab.row_error.is_none(), "{:?}", tab.row_error);
+        assert_eq!(tab.slot_bytes(1)[..6], [quick::HEAD_CONTINUE, 0, keys::LSHIFT, 0, 0, 0]);
+
+        // 다시 고르면 앞 칸에서 눌린 키를 셈에 넣어 뗌으로 읽는다.
+        tab.select(0);
+        assert!(tab.continues && !tab.resume);
+        tab.select(1);
+        assert!(tab.resume && !tab.continues);
+        assert_eq!(tab.rows, [Row::Key(Action::Release { key: keys::LSHIFT, delay: 0 })]);
+        assert!(tab.slot_resumes(1));
+        assert!(macros::uses_custom_chain(&tab.buffer.edited));
+    }
+
+    #[test]
+    fn custom_chain_needs_new_firmware_and_stays_inside_the_slots() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(3);
+        tab.insert_key(4);
+        tab.set_continues(true);
+        assert!(!tab.continues, "2.1.0 보다 낮은 펌웨어면 켜지 않는다");
+
+        let mut tab = custom_tab_with_chain();
+        tab.select(0);
+        tab.insert_key(4);
+        tab.set_resume(true);
+        assert!(tab.row_error.is_some());
+        tab.set_resume(false);
+        tab.select(11);
+        tab.insert_key(4);
+        tab.set_continues(true);
+        assert!(tab.row_error.is_some());
     }
 
     #[test]
@@ -1696,7 +1878,9 @@ mod tests {
         let mut tab = quick_tab_new_format();
         tab.select(0);
         tab.insert_key(keys::LSHIFT);
-        tab.cycle_action(0); // 누름. 뗌은 다음 칸에서 한다.
+        tab.cycle_action(0); // 누름과 뗌 두 줄로 나뉜다. 뗌은 다음 칸에서 하도록 지운다.
+        tab.select_only(1);
+        tab.delete_selected_rows();
         assert!(tab.row_error.is_some(), "이어지지 않으면 눌린 채 끝나서 안 된다");
         tab.set_continues(true);
         assert!(tab.row_error.is_none());
@@ -1706,7 +1890,8 @@ mod tests {
         tab.set_resume(true);
         tab.insert_key(keys::LSHIFT);
         tab.cycle_action(0);
-        tab.cycle_action(0); // 뗌
+        tab.select_only(0);
+        tab.delete_selected_rows(); // 누름 줄을 지우고 뗌만 남긴다
         assert!(tab.row_error.is_none(), "{:?}", tab.row_error);
         assert_eq!(tab.slot_bytes(1)[..3], [quick::HEAD_CONTINUE, keys::LSHIFT, 0]);
 
