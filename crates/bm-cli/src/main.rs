@@ -616,7 +616,7 @@ fn print_dual_action(table: &[u8]) {
 fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
     let (macro_kind, slot_size, title) = macro_shape(kind);
     for (index, slot) in data.chunks(slot_size).enumerate() {
-        // 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.1.0)도 앞 칸에서 눌린 채 넘어온 키를 셈에 넣는다.
+        // 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.0.0)도 앞 칸에서 눌린 채 넘어온 키를 셈에 넣는다.
         let decoded = if kind == Kind::QuickMacro {
             macros::decode(macro_kind, slot)
         } else {

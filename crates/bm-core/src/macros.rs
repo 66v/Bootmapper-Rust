@@ -78,19 +78,22 @@ pub struct Decoded {
     pub held_at_end: Vec<u8>,
     /// 커스텀 매크로에서, 저장된 누름 표시가 실제 순서와 다른 단계의 수.
     pub flag_mismatches: usize,
-    /// 앞 칸에서 이어지는 칸인가. 퀵 매크로 새 형식과, 커스텀 매크로(펌웨어 2.1.0)에 있다.
+    /// 앞 칸에서 이어지는 칸인가. 퀵 매크로 새 형식과, 커스텀 매크로(펌웨어 2.0.0)에 있다.
     pub resume: bool,
     /// 이 칸이 끝나면 다음 칸으로 이어지는가.
     pub continues: bool,
 }
 
-/// 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.1.0). 키 자리에 퀵 매크로와 같은 표를 쓴다.
+/// 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.0.0). 키 자리에 퀵 매크로와 같은 표를 쓴다.
 ///
 /// - 칸의 첫 쌍이 `(HEAD_CONTINUE, 0)` 이면 앞 칸에서 이어지는 칸이다. 그 칸의 키(CST MacN)로는 재생하지 않는다.
 /// - `(NEXT, 0)` 쌍에서 칸이 끝난다. 다음 칸이 이어지는 칸이면 그 칸의 머리 쌍 다음부터 이어서 재생한다.
 ///
 /// 누름과 뗌은 칸을 넘어서도 나온 순서로 정한다. 그래서 앞 칸에서 누른 키를 다음 칸에서 뗄 수 있다.
-/// 2.0.0 이하 펌웨어는 이 표를 키로 보고 재생하므로, 그런 키보드에는 올리지 않는다.
+/// 예전 펌웨어(1.5.x)는 이 표를 키로 보고 재생하므로, 그런 키보드에는 올리지 않는다.
+///
+/// 2.0.0 개발 빌드 가운데 이 기능을 넣기 전에 올린 것은 버전이 같아 가려내지 못한다.
+/// 그런 키보드는 펌웨어를 다시 올린 뒤에 이어 쓰기가 든 커스텀 매크로를 올린다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Chain<'a> {
     /// 앞 칸에서 눌린 채 넘어온 키.
@@ -100,7 +103,7 @@ pub struct Chain<'a> {
 }
 
 /// 커스텀 매크로의 칸 이어 쓰기를 아는 첫 펌웨어 버전.
-pub const CUSTOM_CHAIN_FIRMWARE: (u8, u8, u8) = (2, 1, 0);
+pub const CUSTOM_CHAIN_FIRMWARE: (u8, u8, u8) = (2, 0, 0);
 
 /// 매크로를 만들 수 없는 이유.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,7 +617,7 @@ pub fn steps_from_actions(actions: &[Action]) -> Vec<MacroStep> {
     steps
 }
 
-/// 커스텀 매크로 12칸 가운데 칸 이어 쓰기(펌웨어 2.1.0)를 쓰는 칸이 있는가.
+/// 커스텀 매크로 12칸 가운데 칸 이어 쓰기(펌웨어 2.0.0)를 쓰는 칸이 있는가.
 pub fn uses_custom_chain(data: &[u8]) -> bool {
     data.chunks(crate::layout::CUSTOM_MACRO_SIZE).any(|slot| {
         let decoded = decode(MacroKind::Custom, slot);

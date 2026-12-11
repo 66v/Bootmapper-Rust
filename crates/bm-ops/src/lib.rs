@@ -157,13 +157,13 @@ impl FlashJob {
         region: Region,
         data: &[u8],
     ) -> OpResult<Self> {
-        // 2.0.0 이하 펌웨어는 칸 이어 쓰기 표를 키로 보고 재생한다.
+        // 2.0.0 보다 낮은 펌웨어는 칸 이어 쓰기 표를 키로 보고 재생한다.
         if region == Region::CustomMacro && bm_core::macros::uses_custom_chain(data) {
             let info = keyboard.read_info()?;
             if !info.has_custom_macro_chain() {
                 let (major, minor, patch) = info.version;
                 return Err(format!(
-                    "커스텀 매크로의 칸 이어 쓰기는 펌웨어 2.1.0 부터 됩니다. 이 키보드는 {major}.{minor}.{patch} 입니다."
+                    "커스텀 매크로의 칸 이어 쓰기는 펌웨어 2.0.0 부터 됩니다. 이 키보드는 {major}.{minor}.{patch} 입니다."
                 )
                 .into());
             }

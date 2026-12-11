@@ -228,7 +228,7 @@ impl DeviceInfo {
         self.version >= crate::quick::FIRST_FIRMWARE
     }
 
-    /// 커스텀 매크로의 칸 이어 쓰기를 아는 펌웨어인가. (2.1.0 이상, `macros::Chain`)
+    /// 커스텀 매크로의 칸 이어 쓰기를 아는 펌웨어인가. (2.0.0 이상, `macros::Chain`)
     pub fn has_custom_macro_chain(&self) -> bool {
         self.version >= crate::macros::CUSTOM_CHAIN_FIRMWARE
     }
