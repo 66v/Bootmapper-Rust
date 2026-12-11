@@ -63,6 +63,9 @@ pub struct MacroTab {
     selection: Vec<usize>,
     /// Shift 로 범위를 고를 때의 시작 줄. 마지막으로 그냥 누르거나 Ctrl 로 누른 줄이다.
     anchor: Option<usize>,
+    /// 지난 화면에서 줄마다 차지한 자리(표의 왼쪽 끝부터 오른쪽 끝까지). 칸 사이 빈 곳을 눌러도
+    /// 그 줄을 고르도록, 다음 화면에서 이 자리를 칸들보다 먼저(아래에) 눌림 영역으로 둔다.
+    row_rects: Vec<egui::Rect>,
     text: String,
     filter: String,
     confirming: bool,
@@ -179,6 +182,7 @@ impl MacroTab {
             row_error: None,
             selection: Vec::new(),
             anchor: None,
+            row_rects: Vec::new(),
             text: String::new(),
             filter: String::new(),
             confirming: false,
@@ -1117,6 +1121,8 @@ impl MacroTab {
             }))
             .collect();
         let modifiers = ui.input(|input| input.modifiers);
+        let previous_rects = std::mem::take(&mut self.row_rects);
+        let mut new_rects: Vec<egui::Rect> = Vec::with_capacity(self.rows.len());
         egui::ScrollArea::vertical().id_salt("macro-rows").auto_shrink(false).show(ui, |ui| {
             if self.rows.is_empty() {
                 ui.weak(tr!(
@@ -1145,16 +1151,31 @@ impl MacroTab {
                     ui.end_row();
                 }
                 // 줄의 어느 곳을 눌러도 그 줄을 고른다. 동작 칸과 시간 칸은 제 일을 한다.
+                //
+                // 줄 전체 자리(칸 사이 빈 곳 포함)를 먼저 눌림 영역으로 두고, 칸들을 그 위에 그린다.
+                // egui 는 나중에 둔 위젯이 위에 있어서, 동작 칸·시간 칸은 제 클릭을 받고 빈 곳의
+                // 클릭은 줄 영역이 받는다. 줄 자리는 지난 화면에서 잰 것을 쓴다.
                 let cell = |ui: &mut egui::Ui, text: egui::WidgetText| {
-                    ui.add(egui::Label::new(text).sense(egui::Sense::click()).selectable(false)).clicked()
+                    ui.add(egui::Label::new(text).sense(egui::Sense::click()).selectable(false))
+                };
+                // 줄 사이 간격(4)의 절반만큼 위아래로 넓혀 줄과 줄 사이에 빈틈이 없게 한다.
+                let row_rect = |ui: &egui::Ui, bounds: egui::Rect| {
+                    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), (bounds.top() - 2.0)..=(bounds.bottom() + 2.0))
                 };
                 for (index, row) in self.rows.iter_mut().enumerate() {
-                    let mut row_clicked = cell(ui, egui::RichText::new(format!("{}", index + 1)).weak().into());
-                    row_clicked |= holds::paint_lanes(ui, &map, index).clicked();
+                    let mut row_clicked = previous_rects.get(index).is_some_and(|rect| {
+                        ui.interact(*rect, egui::Id::unique(("macro-row", index)), egui::Sense::click()).clicked()
+                    });
+                    let number = cell(ui, egui::RichText::new(format!("{}", index + 1)).weak().into());
+                    let lanes = holds::paint_lanes(ui, &map, index);
+                    row_clicked |= number.clicked() || lanes.clicked();
+                    let mut bounds = number.rect.union(lanes.rect);
                     let action = match row {
                         Row::Key(action) => action,
                         Row::Wait(count) => {
-                            row_clicked |= cell(ui, tr!("쉼", "Wait", "待ち").into());
+                            let label = cell(ui, tr!("쉼", "Wait", "待ち").into());
+                            row_clicked |= label.clicked();
+                            bounds = bounds.union(label.rect);
                             let seconds = ui.add(
                                 egui::DragValue::new(count)
                                     .range(1..=600)
@@ -1167,15 +1188,19 @@ impl MacroTab {
                                     }),
                             );
                             wait_changed |= seconds.changed();
-                            row_clicked |= cell(ui, "".into());
+                            bounds = bounds.union(seconds.rect);
+                            row_clicked |= cell(ui, "".into()).clicked();
                             if row_clicked {
                                 clicked_row = Some(index);
                             }
+                            new_rects.push(row_rect(ui, bounds));
                             ui.end_row();
                             continue;
                         }
                     };
-                    row_clicked |= cell(ui, keys::label(action_key(action)).into());
+                    let name = cell(ui, keys::label(action_key(action)).into());
+                    row_clicked |= name.clicked();
+                    bounds = bounds.union(name.rect);
                     // 눌렀다 뗌은 글자 없이 비워 두지만, 같은 자리를 눌러 바꿀 수 있다.
                     // 테두리는 마우스를 올렸을 때만 보인다. 누름과 뗌은 그 키의 막대 색으로 쓴다.
                     let mut text = egui::RichText::new(action_kind(action));
@@ -1190,11 +1215,13 @@ impl MacroTab {
                         "Click to cycle Press → Release → press-and-release",
                         "押すと 押す → 離す → 押して離す の順に変わります"
                     );
-                    if ui.add(kind).on_hover_text(hint).clicked() {
+                    let kind = ui.add(kind).on_hover_text(hint);
+                    if kind.clicked() {
                         cycled_row = Some(index);
                     }
+                    bounds = bounds.union(kind.rect);
                     if with_delay {
-                        ui.horizontal(|ui| {
+                        let delay_cell = ui.horizontal(|ui| {
                             let delay = action_delay(action);
                             let response = ui.add(egui::DragValue::new(delay).range(0..=DELAY_MAX).speed(0.1));
                             delay_changed |= response.changed();
@@ -1203,12 +1230,14 @@ impl MacroTab {
                                 ui.weak(tr!("{seconds}.{tenths}초", "{seconds}.{tenths} s", "{seconds}.{tenths} 秒"));
                             }
                         });
+                        bounds = bounds.union(delay_cell.response.rect);
                     } else {
-                        row_clicked |= cell(ui, "".into());
+                        row_clicked |= cell(ui, "".into()).clicked();
                     }
                     if row_clicked {
                         clicked_row = Some(index);
                     }
+                    new_rects.push(row_rect(ui, bounds));
                     ui.end_row();
                 }
             });
@@ -1245,6 +1274,7 @@ impl MacroTab {
                 }
             }
         });
+        self.row_rects = new_rects;
         if wait_changed {
             self.commit();
         }
@@ -1262,7 +1292,7 @@ impl MacroTab {
 }
 
 fn clear_macro_text() -> String {
-    tr!("이 매크로 지우기", "Clear this macro", "このマクロを消す")
+    tr!("모든 행 삭제", "Delete all rows", "すべての行を削除")
 }
 
 fn discard_text() -> String {
@@ -1434,6 +1464,74 @@ mod tests {
         assert_eq!(tab.selection, [4]);
         tab.click_row(4, false, false);
         assert!(tab.selection.is_empty());
+    }
+
+    /// 편집 화면을 egui 로 한 화면 그린다. 창 없이 돈다.
+    fn draw(ctx: &egui::Context, tab: &mut MacroTab, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let mut notes = Vec::new();
+            tab.editor(ui, &mut notes);
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    /// 그 자리를 마우스로 한 번 누른다.
+    fn click_at(ctx: &egui::Context, tab: &mut MacroTab, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        draw(ctx, tab, vec![egui::Event::PointerMoved(pos)]);
+        draw(ctx, tab, vec![button(true)]);
+        draw(ctx, tab, vec![button(false)]);
+    }
+
+    #[test]
+    fn clicking_empty_space_in_a_row_selects_that_row() {
+        let ctx = egui::Context::default();
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abc").unwrap();
+        tab.clear_selection();
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, Vec::new());
+        assert_eq!(tab.row_rects.len(), 3);
+
+        // 마지막 칸보다 오른쪽의 빈 곳. 위젯이 없는 자리다.
+        let rect = tab.row_rects[1];
+        click_at(&ctx, &mut tab, egui::pos2(rect.right() - 4.0, rect.center().y));
+        assert_eq!(tab.selection, [1]);
+
+        // 줄과 줄 사이 경계 바로 위쪽도 위 줄로 잡힌다.
+        let rect = tab.row_rects[2];
+        click_at(&ctx, &mut tab, egui::pos2(rect.right() - 4.0, rect.top() + 1.0));
+        assert_eq!(tab.selection, [2]);
+    }
+
+    #[test]
+    fn the_action_cell_still_gets_its_own_click() {
+        let ctx = egui::Context::default();
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_text("abc").unwrap();
+        draw(&ctx, &mut tab, Vec::new());
+        draw(&ctx, &mut tab, Vec::new());
+
+        // 줄을 왼쪽부터 훑으며 누른다. 동작 칸 자리에서는 줄 고르기가 아니라 누름으로 바뀌어야 한다.
+        let rect = tab.row_rects[1];
+        let mut x = rect.left() + 2.0;
+        while x < rect.right() && matches!(tab.rows[1], Row::Key(Action::Tap { .. })) {
+            click_at(&ctx, &mut tab, egui::pos2(x, rect.center().y));
+            x += 6.0;
+        }
+        assert!(matches!(tab.rows[1], Row::Key(Action::Press { .. })), "동작 칸이 클릭을 받지 못했다");
     }
 
     #[test]
