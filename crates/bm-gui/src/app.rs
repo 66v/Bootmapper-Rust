@@ -359,11 +359,12 @@ impl App {
             }
 
             ui.separator();
-            ui.selectable_value(&mut self.tab, Tab::Options, tr!("옵션", "Options", "オプション"));
-            ui.selectable_value(&mut self.tab, Tab::Keymap, tr!("키맵", "Keymap", "キーマップ"));
-            ui.selectable_value(&mut self.tab, Tab::DualAction, tr!("듀얼 액션", "Dual action", "デュアルアクション"));
-            ui.selectable_value(&mut self.tab, Tab::CustomMacro, tr!("커스텀 매크로", "Custom macro", "カスタムマクロ"));
-            ui.selectable_value(&mut self.tab, Tab::QuickMacro, tr!("퀵 매크로", "Quick macro", "クイックマクロ"));
+            // 탭 이름은 일본어에서도 영어로 쓴다. 가타카나로 쓰면 길어져 위쪽 줄이 넘친다(사용자 요청).
+            ui.selectable_value(&mut self.tab, Tab::Options, tr!("옵션", "Options", "Options"));
+            ui.selectable_value(&mut self.tab, Tab::Keymap, tr!("키맵", "Keymap", "Keymap"));
+            ui.selectable_value(&mut self.tab, Tab::DualAction, tr!("듀얼 액션", "Dual action", "Dual action"));
+            ui.selectable_value(&mut self.tab, Tab::CustomMacro, tr!("커스텀 매크로", "Custom macro", "Custom macro"));
+            ui.selectable_value(&mut self.tab, Tab::QuickMacro, tr!("퀵 매크로", "Quick macro", "Quick macro"));
 
             if busy {
                 ui.separator();
