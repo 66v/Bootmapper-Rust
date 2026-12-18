@@ -369,6 +369,9 @@ fn info(options: &Options) -> AnyResult<()> {
         KeyboardKey::Id(id) => println!("고유 ID         : {id}"),
         KeyboardKey::Firmware(_) => println!("고유 ID         : 없음 (펌웨어 2.0.0 부터)"),
     }
+    if let Some(text) = split_link_text(&info) {
+        println!("반대쪽 절반     : {text}");
+    }
     println!("RGB LED 개수    : {}", info.led_count);
     println!(
         "퀵 매크로 한 칸 : {}바이트",
@@ -380,6 +383,25 @@ fn info(options: &Options) -> AnyResult<()> {
         println!("  {name:<20}: {value}");
     }
     Ok(())
+}
+
+/// 스플릿 키보드에서 USB 가 없는 반쪽과의 통신 상태. 스플릿이 아니면 `None`.
+fn split_link_text(info: &DeviceInfo) -> Option<String> {
+    if info.firmware != FirmwareKind::GbSplit && info.firmware != FirmwareKind::Gb4uSplit {
+        return None;
+    }
+    let Some(link) = info.split_link else {
+        return Some("알 수 없음 (펌웨어 2.0.1 부터 알려 줍니다)".to_string());
+    };
+    let now = if link.responding { "응답 중" } else { "응답 없음" };
+    let mut text = format!(
+        "{now} · 켜진 뒤 끊김 {}번 · 통신이 멈춰 되살림 {}번",
+        link.disconnects, link.recoveries
+    );
+    if let Some(step) = link.last_step {
+        text.push_str(&format!(" (마지막: {step} 단계, TWSR {:#04X})", link.last_status));
+    }
+    Some(text)
 }
 
 fn on_off(value: bool) -> &'static str {

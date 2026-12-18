@@ -121,6 +121,88 @@ pub struct DeviceInfo {
     pub lock_led_modes: [u8; 3],
     pub numlock_layer: u8,
     pub debounce: u8,
+    /// 스플릿 키보드에서 USB 가 없는 반쪽과의 통신 상태. 펌웨어 2.0.1 이상의 스플릿만 알려 준다.
+    pub split_link: Option<SplitLink>,
+}
+
+/// 스플릿 키보드의 메인 칩과 반대쪽 절반(I2C 로 연결된 MCP23018) 사이의 통신 상태.
+///
+/// 펌웨어 2.0.1 부터 설정 정보(53바이트) 바로 뒤에 8바이트로 붙어 온다(`i2c.h` 의 `i2c_diag_t`).
+/// 값은 키보드가 켜진 뒤부터 센 것이고, USB 를 다시 꽂으면 0 부터 다시 센다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitLink {
+    /// 지난 스캔에서 반대쪽 절반이 응답했는가.
+    pub responding: bool,
+    /// 응답하던 반대쪽이 응답하지 않게 된 횟수. 케이블을 뽑았다 꽂아도 늘어난다.
+    pub disconnects: u16,
+    /// 통신이 멈춰 펌웨어가 버스를 되살린 횟수. 2.0.0 까지는 이때 USB 를 다시 꽂아야 했다.
+    pub recoveries: u16,
+    /// 마지막으로 멈췄을 때의 TWI 상태 값(TWSR). 멈춘 적이 없으면 0.
+    pub last_status: u8,
+    /// 마지막으로 멈춘 단계. 멈춘 적이 없으면 `None`.
+    pub last_step: Option<LinkStep>,
+}
+
+/// 통신이 멈춘 단계.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkStep {
+    Start,
+    Address,
+    Send,
+    Receive,
+    Unknown(u8),
+}
+
+impl LinkStep {
+    fn from_byte(value: u8) -> Option<Self> {
+        match value {
+            0 => None,
+            1 => Some(LinkStep::Start),
+            2 => Some(LinkStep::Address),
+            3 => Some(LinkStep::Send),
+            4 => Some(LinkStep::Receive),
+            other => Some(LinkStep::Unknown(other)),
+        }
+    }
+}
+
+impl fmt::Display for LinkStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkStep::Start => write!(f, "START"),
+            LinkStep::Address => write!(f, "address"),
+            LinkStep::Send => write!(f, "send"),
+            LinkStep::Receive => write!(f, "receive"),
+            LinkStep::Unknown(value) => write!(f, "step {value}"),
+        }
+    }
+}
+
+/// 반대쪽 절반 상태를 알려 주는 첫 펌웨어 버전.
+pub const SPLIT_LINK_FIRMWARE: (u8, u8, u8) = (2, 0, 1);
+// 설정 정보 뒤의 통신 상태 묶음 (`i2c_diag_t`).
+const OFFSET_LINK: usize = INFO_SIZE;
+const LINK_SIZE: usize = 8;
+const LINK_MARKER: u8 = 0xD1;
+const LINK_RESPONDING: u8 = 0x01;
+const LINK_SPLIT: u8 = 0x80;
+
+/// 설정 정보 뒤의 통신 상태를 읽는다. 없거나(예전 펌웨어, 스플릿이 아님) 표시가 맞지 않으면 `None`.
+fn parse_split_link(data: &[u8], version: (u8, u8, u8)) -> Option<SplitLink> {
+    if version < SPLIT_LINK_FIRMWARE {
+        return None;
+    }
+    let link = data.get(OFFSET_LINK..OFFSET_LINK + LINK_SIZE)?;
+    if link[0] != LINK_MARKER || link[1] & LINK_SPLIT == 0 {
+        return None;
+    }
+    Some(SplitLink {
+        responding: link[1] & LINK_RESPONDING != 0,
+        disconnects: u16::from_le_bytes([link[2], link[3]]),
+        recoveries: u16::from_le_bytes([link[4], link[5]]),
+        last_status: link[6],
+        last_step: LinkStep::from_byte(link[7]),
+    })
 }
 
 /// 설정 정보를 해석하지 못한 이유.
@@ -184,6 +266,7 @@ impl DeviceInfo {
             return Err(ParseError::UnexpectedSize { reported: data[OFFSET_SIZE] });
         }
 
+        let version = (data[OFFSET_VERSION], data[OFFSET_VERSION + 1], data[OFFSET_VERSION + 2]);
         let rgb_at = |offset: usize| Rgb::from_grb(&data[offset..offset + 3]);
         let option_on = |bit: u8| (data[OFFSET_ENABLE_OPTION] >> bit) & 1 == 0;
 
@@ -207,11 +290,7 @@ impl DeviceInfo {
             led_off_at_power_on: option_on(BIT_LED_OFF_DEFAULT),
             fn2_lock_led: data[OFFSET_FN_LOCK] >> 4,
             fn3_lock_led: data[OFFSET_FN_LOCK] & 0x0F,
-            version: (
-                data[OFFSET_VERSION],
-                data[OFFSET_VERSION + 1],
-                data[OFFSET_VERSION + 2],
-            ),
+            version,
             firmware: FirmwareKind::from_byte(data[OFFSET_FIRMWARE]),
             lock_led_modes: [
                 data[OFFSET_LOCK_LED],
@@ -220,6 +299,7 @@ impl DeviceInfo {
             ],
             numlock_layer: data[OFFSET_NUMLOCK_LAYER],
             debounce: data[OFFSET_DEBOUNCE],
+            split_link: parse_split_link(data, version),
         })
     }
 
@@ -296,6 +376,46 @@ mod tests {
         assert_eq!(info.lock_led_modes, [0, 4, 6]);
         assert_eq!(info.numlock_layer, 3);
         assert_eq!(info.debounce, 9);
+        assert_eq!(info.split_link, None, "1.5.2 에는 통신 상태가 없다");
+    }
+
+    fn with_link(version: [u8; 3], link: [u8; 8]) -> Vec<u8> {
+        let mut data = sample();
+        data[44..47].copy_from_slice(&version);
+        data[53..61].copy_from_slice(&link);
+        data
+    }
+
+    #[test]
+    fn split_link_status_follows_the_info_from_2_0_1() {
+        // 응답 중, 끊김 3번, 복구 258번(0x0102), 마지막으로 받다가 멈춤(TWSR 0x50).
+        let data = with_link([2, 0, 1], [0xD1, 0x81, 3, 0, 0x02, 0x01, 0x50, 4]);
+        let link = DeviceInfo::parse(&data).unwrap().split_link.unwrap();
+        assert!(link.responding);
+        assert_eq!(link.disconnects, 3);
+        assert_eq!(link.recoveries, 258);
+        assert_eq!(link.last_status, 0x50);
+        assert_eq!(link.last_step, Some(LinkStep::Receive));
+
+        let quiet = with_link([2, 0, 1], [0xD1, 0x80, 0, 0, 0, 0, 0, 0]);
+        let link = DeviceInfo::parse(&quiet).unwrap().split_link.unwrap();
+        assert!(!link.responding);
+        assert_eq!(link.last_step, None);
+    }
+
+    #[test]
+    fn split_link_needs_the_marker_the_split_flag_and_2_0_1() {
+        let link = [0xD1, 0x81, 1, 0, 1, 0, 0x08, 1];
+        assert!(DeviceInfo::parse(&with_link([2, 0, 0], link)).unwrap().split_link.is_none(), "2.0.0 은 보내지 않는다");
+        let mut wrong = link;
+        wrong[0] = 0;
+        assert!(DeviceInfo::parse(&with_link([2, 0, 1], wrong)).unwrap().split_link.is_none(), "표시가 없으면 무시");
+        let mut normal = link;
+        normal[1] = 0x01;
+        assert!(DeviceInfo::parse(&with_link([2, 0, 1], normal)).unwrap().split_link.is_none(), "스플릿이 아니면 없음");
+        // 53바이트만 왔을 때도 문제없다.
+        let short = &with_link([2, 0, 1], link)[..53];
+        assert!(DeviceInfo::parse(short).unwrap().split_link.is_none());
     }
 
     #[test]

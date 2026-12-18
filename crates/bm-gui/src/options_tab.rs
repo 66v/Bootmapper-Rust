@@ -166,6 +166,25 @@ impl OptionsTab {
                 "Firmware {firmware} {major}.{minor}.{patch} · {leds} RGB LEDs · Quick macro slot {slot_size} bytes",
                 "ファームウェア {firmware} {major}.{minor}.{patch} · RGB LED {leds} 個 · クイックマクロ 1 スロット {slot_size} バイト"
             ));
+            // 스플릿 키보드에서 USB 가 없는 반쪽과의 통신 상태(펌웨어 2.0.1). 읽은 때의 값이라 "새로 고침"으로 다시 읽는다.
+            if let Some(link) = device.split_link {
+                let (disconnects, recoveries) = (link.disconnects, link.recoveries);
+                let text = if link.responding {
+                    tr!(
+                        "반대쪽 절반: 응답 중 · 켜진 뒤 끊김 {disconnects}번 · 통신이 멈춰 되살림 {recoveries}번",
+                        "Other half: responding · dropped {disconnects} times · link recovered {recoveries} times since power-on",
+                        "反対側: 応答あり · 起動後の切断 {disconnects} 回 · 通信停止からの復旧 {recoveries} 回"
+                    )
+                } else {
+                    tr!(
+                        "반대쪽 절반: 응답 없음 · 켜진 뒤 끊김 {disconnects}번 · 통신이 멈춰 되살림 {recoveries}번",
+                        "Other half: not responding · dropped {disconnects} times · link recovered {recoveries} times since power-on",
+                        "反対側: 応答なし · 起動後の切断 {disconnects} 回 · 通信停止からの復旧 {recoveries} 回"
+                    )
+                };
+                let color = if link.responding { ui.visuals().text_color() } else { ui.visuals().warn_fg_color };
+                ui.colored_label(color, text);
+            }
             ui.add_space(8.0);
 
             ui.add_enabled_ui(!busy, |ui| {
