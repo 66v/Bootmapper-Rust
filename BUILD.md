@@ -148,7 +148,7 @@ C:\work\Bootmapper-Rust\target\release\bm.exe list
 C:\work\Bootmapper-Rust\target\release\bootmapper.exe
 ```
 
-화면 오른쪽 아래 구석에 버전(`v1.0.0`)이 보입니다. 각 탭과 명령의 사용법은 [README.md](README.md)에 있습니다.
+화면 오른쪽 아래 구석에 버전(`v1.0.1`)이 보입니다. 각 탭과 명령의 사용법은 [README.md](README.md)에 있습니다.
 
 ### 화면을 그림으로 남기기 (개발용)
 

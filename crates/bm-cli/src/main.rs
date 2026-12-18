@@ -372,6 +372,9 @@ fn info(options: &Options) -> AnyResult<()> {
     if let Some(text) = split_link_text(&info) {
         println!("반대쪽 절반     : {text}");
     }
+    if let Some(text) = led_chips_text(&info) {
+        println!("밑판 LED 칩     : {text}");
+    }
     println!("RGB LED 개수    : {}", info.led_count);
     println!(
         "퀵 매크로 한 칸 : {}바이트",
@@ -402,6 +405,16 @@ fn split_link_text(info: &DeviceInfo) -> Option<String> {
         text.push_str(&format!(" (마지막: {step} 단계, TWSR {:#04X})", link.last_status));
     }
     Some(text)
+}
+
+/// 스플릿 키보드의 두 밑판 LED 칩이 마지막 LED 데이터를 받았는지. 펌웨어 2.0.1 의 스플릿에서만 나온다.
+fn led_chips_text(info: &DeviceInfo) -> Option<String> {
+    let link = info.split_link?;
+    let Some(chips) = link.led_chips else {
+        return Some("아직 LED 데이터를 보내지 않음".to_string());
+    };
+    let took = |ok: bool| if ok { "받음" } else { "받지 않음" };
+    Some(format!("마지막 LED 데이터를 왼쪽 {} · 오른쪽 {}", took(chips.left), took(chips.right)))
 }
 
 fn on_off(value: bool) -> &'static str {

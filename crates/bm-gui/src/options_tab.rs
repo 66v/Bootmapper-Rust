@@ -16,6 +16,15 @@ fn off() -> &'static str {
     pick("끔", "Off", "オフ")
 }
 
+/// 밑판 LED 칩 하나가 마지막 LED 데이터를 받았는지 (펌웨어 2.0.1 스플릿).
+fn led_chip_text(took: bool) -> &'static str {
+    if took {
+        pick("받음", "received", "受信")
+    } else {
+        pick("받지 않음", "not received", "未受信")
+    }
+}
+
 fn color_name(slot: u8) -> &'static str {
     match slot {
         1 => pick("색 1", "Color 1", "色 1"),
@@ -184,6 +193,17 @@ impl OptionsTab {
                 };
                 let color = if link.responding { ui.visuals().text_color() } else { ui.visuals().warn_fg_color };
                 ui.colored_label(color, text);
+                // 밑판 LED 칩(왼쪽·오른쪽)이 마지막 LED 데이터를 받았는지. 보낸 적이 없으면 적지 않는다.
+                if let Some(chips) = link.led_chips {
+                    let (left, right) = (led_chip_text(chips.left), led_chip_text(chips.right));
+                    let text = tr!(
+                        "밑판 LED 칩: 왼쪽 {left} · 오른쪽 {right}",
+                        "Underglow LED chips: left {left} · right {right}",
+                        "底面 LED チップ: 左 {left} · 右 {right}"
+                    );
+                    let color = if chips.left && chips.right { ui.visuals().text_color() } else { ui.visuals().warn_fg_color };
+                    ui.colored_label(color, text);
+                }
             }
             ui.add_space(8.0);
 

@@ -24,7 +24,7 @@ mod keyboard_write_tests;
 #[cfg(test)]
 mod sim;
 
-pub use device_info::{DeviceInfo, FirmwareKind, LinkStep, ParseError, Rgb, SplitLink};
+pub use device_info::{DeviceInfo, FirmwareKind, LedChips, LinkStep, ParseError, Rgb, SplitLink};
 pub use keyboard::{Keyboard, ReadError, WriteError};
 pub use options::{LockKey, Setting, SettingError};
 pub use layout::BoardLayout;

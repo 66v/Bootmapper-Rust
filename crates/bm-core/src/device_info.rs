@@ -141,6 +141,16 @@ pub struct SplitLink {
     pub last_status: u8,
     /// 마지막으로 멈춘 단계. 멈춘 적이 없으면 `None`.
     pub last_step: Option<LinkStep>,
+    /// 밑판 LED 를 맡는 두 칩(왼쪽 0xB0, 오른쪽 0xB8)이 마지막 LED 데이터를 받았는가.
+    /// 켜진 뒤 LED 데이터를 아직 보내지 않았으면 `None`.
+    pub led_chips: Option<LedChips>,
+}
+
+/// 두 LED 칩이 마지막 LED 데이터를 받았는지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedChips {
+    pub left: bool,
+    pub right: bool,
 }
 
 /// 통신이 멈춘 단계.
@@ -185,6 +195,9 @@ const OFFSET_LINK: usize = INFO_SIZE;
 const LINK_SIZE: usize = 8;
 const LINK_MARKER: u8 = 0xD1;
 const LINK_RESPONDING: u8 = 0x01;
+const LINK_LED_LEFT: u8 = 0x02;
+const LINK_LED_RIGHT: u8 = 0x04;
+const LINK_LED_SENT: u8 = 0x08;
 const LINK_SPLIT: u8 = 0x80;
 
 /// 설정 정보 뒤의 통신 상태를 읽는다. 없거나(예전 펌웨어, 스플릿이 아님) 표시가 맞지 않으면 `None`.
@@ -202,6 +215,10 @@ fn parse_split_link(data: &[u8], version: (u8, u8, u8)) -> Option<SplitLink> {
         recoveries: u16::from_le_bytes([link[4], link[5]]),
         last_status: link[6],
         last_step: LinkStep::from_byte(link[7]),
+        led_chips: (link[1] & LINK_LED_SENT != 0).then(|| LedChips {
+            left: link[1] & LINK_LED_LEFT != 0,
+            right: link[1] & LINK_LED_RIGHT != 0,
+        }),
     })
 }
 
@@ -396,11 +413,24 @@ mod tests {
         assert_eq!(link.recoveries, 258);
         assert_eq!(link.last_status, 0x50);
         assert_eq!(link.last_step, Some(LinkStep::Receive));
+        assert_eq!(link.led_chips, None, "LED 데이터를 보낸 적이 없으면 모른다");
 
         let quiet = with_link([2, 0, 1], [0xD1, 0x80, 0, 0, 0, 0, 0, 0]);
         let link = DeviceInfo::parse(&quiet).unwrap().split_link.unwrap();
         assert!(!link.responding);
         assert_eq!(link.last_step, None);
+    }
+
+    #[test]
+    fn split_link_tells_which_led_chip_took_the_last_frame() {
+        // 보냄(0x08) + 왼쪽 받음(0x02), 오른쪽은 받지 않음.
+        let data = with_link([2, 0, 1], [0xD1, 0x8B, 0, 0, 0, 0, 0, 0]);
+        let link = DeviceInfo::parse(&data).unwrap().split_link.unwrap();
+        assert_eq!(link.led_chips, Some(LedChips { left: true, right: false }));
+
+        let both = with_link([2, 0, 1], [0xD1, 0x8F, 0, 0, 0, 0, 0, 0]);
+        let link = DeviceInfo::parse(&both).unwrap().split_link.unwrap();
+        assert_eq!(link.led_chips, Some(LedChips { left: true, right: true }));
     }
 
     #[test]
