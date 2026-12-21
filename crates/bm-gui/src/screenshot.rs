@@ -23,6 +23,8 @@
 //! - `BM_GUI_DEMO_CONFIRM=1` : 올리기 전에 묻는 창을 띄운 채로 찍는다. (키맵만)
 //! - `BM_GUI_DEMO_UPLOAD=1` : 고친 내용을 **실제로 키보드에 올린 뒤에** 찍는다.
 //! - `BM_GUI_SIZE=가로x세로` : 창 크기. 작은 화면에서 어떻게 보이는지 볼 때 쓴다. 예: `900x560`
+//! - `BM_GUI_DEMO_RECOVERY=다시 연결,다시 시작` : 옵션 탭의 자동 복구 기록(펌웨어 2.0.2)을 그 횟수로 보여 준다.
+//!   실제 키보드의 횟수가 0 이라 그 줄이 나오지 않을 때 쓴다.
 //!
 //! 매크로 탭은 칸을 고르지 않으면 내용이 보이지 않는다. `BM_GUI_DEMO_MACRO` 는 그 칸을 준 글자들로
 //! 바꾼 뒤에 보여 주므로, 키보드에 있던 내용이 그림에 남지 않는다.
@@ -61,6 +63,19 @@ pub fn window_size() -> Option<[f32; 2]> {
     let text = std::env::var("BM_GUI_SIZE").ok()?;
     let (width, height) = text.split_once('x')?;
     Some([width.trim().parse().ok()?, height.trim().parse().ok()?])
+}
+
+/// `BM_GUI_DEMO_RECOVERY` 에 적은 자동 복구 횟수. 화면을 찍을 때만 쓴다.
+pub fn demo_recovery() -> Option<bm_core::Recovery> {
+    std::env::var_os("BM_GUI_SCREENSHOT")?;
+    let text = std::env::var("BM_GUI_DEMO_RECOVERY").ok()?;
+    let (stalls, hangs) = text.split_once(',')?;
+    Some(bm_core::Recovery {
+        stalls: stalls.trim().parse().ok()?,
+        hangs: hangs.trim().parse().ok()?,
+        reconnects_since_power_on: 0,
+        reset_flags: 0,
+    })
 }
 
 /// 쉼표로 나눈 숫자 세 개를 읽는다.

@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use bm_core::device_info::{DeviceInfo, Rgb};
+use bm_core::device_info::{DeviceInfo, Rgb, RECOVERY_COUNT_MAX};
 use bm_core::options::{LockKey, Setting, FN_LOCK_LED_NONE};
 use eframe::egui;
 
@@ -22,6 +22,15 @@ fn led_chip_text(took: bool) -> &'static str {
         pick("받음", "received", "受信")
     } else {
         pick("받지 않음", "not received", "未受信")
+    }
+}
+
+/// 자동 복구 횟수. 펌웨어는 1000 에서 멈추므로 그때는 "이상"을 붙인다.
+fn recovery_count(value: u16) -> String {
+    if value >= RECOVERY_COUNT_MAX {
+        tr!("{RECOVERY_COUNT_MAX}번 이상", "{RECOVERY_COUNT_MAX}+ times", "{RECOVERY_COUNT_MAX} 回以上")
+    } else {
+        tr!("{value}번", "{value} times", "{value} 回")
     }
 }
 
@@ -205,6 +214,18 @@ impl OptionsTab {
                     ui.colored_label(color, text);
                 }
             }
+            // 키보드가 멈췄다가 스스로 풀린 기록(펌웨어 2.0.2, 누적). 한 번도 없으면 적지 않는다.
+            if let Some(recovery) = crate::screenshot::demo_recovery().or(device.recovery) {
+                if recovery.stalls > 0 || recovery.hangs > 0 {
+                    let (stalls, hangs) = (recovery_count(recovery.stalls), recovery_count(recovery.hangs));
+                    let text = tr!(
+                        "자동 복구(누적): PC 가 키 입력을 가져가지 않아 다시 연결 {stalls} · 키보드가 멈춰 다시 시작 {hangs}",
+                        "Self-recovery (total): reconnected because the PC stopped reading keys {stalls} · restarted after a freeze {hangs}",
+                        "自動復旧(累計): PC がキー入力を受け取らず再接続 {stalls} · キーボード停止で再起動 {hangs}"
+                    );
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
+                }
+            }
             ui.add_space(8.0);
 
             ui.add_enabled_ui(!busy, |ui| {
@@ -216,10 +237,27 @@ impl OptionsTab {
                     }
                     ui.end_row();
 
+                    // 펌웨어는 LED 개수에 따라 밝기를 낮추므로 막대도 그 값까지만 움직인다.
                     ui.label(tr!("밝기", "Brightness", "明るさ"));
-                    if level(ui, &mut draft.rgb_brightness, 1..=255) {
-                        apply(Setting::RgbBrightness(draft.rgb_brightness));
-                    }
+                    ui.horizontal(|ui| {
+                        let max = device.rgb_brightness_max();
+                        if level(ui, &mut draft.rgb_brightness, 1..=max) {
+                            apply(Setting::RgbBrightness(draft.rgb_brightness));
+                        }
+                        if device.rgb_brightness_limited_by_led_count() {
+                            let leds = device.led_count;
+                            ui.weak(tr!(
+                                "LED {leds}개라 최대 {max} (USB 전류 한도)",
+                                "Max {max} with {leds} LEDs (USB current limit)",
+                                "LED {leds} 個のため最大 {max} (USB 電流の上限)"
+                            ))
+                            .on_hover_text(tr!(
+                                "밑판 LED 전체가 USB 에서 쓸 수 있는 전류(약 400mA)를 LED 개수로 나눠 LED 하나의 밝기 한도를 정합니다. LED 가 많을수록 한도가 낮아집니다. 빨강·초록·파랑 한 가지 색은 끝까지 밝아지고, 흰색처럼 여러 색을 섞을수록 이 한도에 걸립니다.",
+                                "The firmware splits the current the underglow may draw from USB (about 400 mA) across all LEDs, so more LEDs mean a lower limit per LED. A single red, green or blue reaches full brightness; mixed colors such as white hit this limit.",
+                                "底面 LED 全体が USB から使える電流(約 400mA)を LED の数で分け、LED 1 個の明るさの上限を決めます。LED が多いほど上限が下がります。赤・緑・青の単色は最後まで明るくなり、白のように色を混ぜるほどこの上限にかかります。"
+                            ));
+                        }
+                    });
                     ui.end_row();
 
                     for slot in 0..3 {

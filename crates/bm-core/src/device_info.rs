@@ -123,6 +123,38 @@ pub struct DeviceInfo {
     pub debounce: u8,
     /// 스플릿 키보드에서 USB 가 없는 반쪽과의 통신 상태. 펌웨어 2.0.1 이상의 스플릿만 알려 준다.
     pub split_link: Option<SplitLink>,
+    /// 키보드가 멈췄을 때 스스로 풀린 기록. 펌웨어 2.0.2 이상만 알려 준다(스플릿과 일반 모두).
+    pub recovery: Option<Recovery>,
+}
+
+/// 키보드가 멈췄을 때 스스로 풀린 기록 (펌웨어 2.0.2 의 자동 복구).
+///
+/// 통신 상태 8바이트 뒤에 8바이트로 붙어 온다(`usbmain.h` 의 `recovery_diag_t`).
+/// 두 횟수는 EEPROM 에 남아 USB 를 다시 꽂아도 사라지지 않고, 1000 에서 멈춘다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recovery {
+    /// PC 가 키 보고를 가져가지 않아 키보드가 USB 를 다시 연결한 일. 이어서 여러 번 다시 연결해도 한 번으로 센다.
+    pub stalls: u16,
+    /// 펌웨어가 멈춰 워치독이 칩을 다시 시작한 일.
+    pub hangs: u16,
+    /// 이번에 켜진 뒤 USB 를 다시 연결한 횟수 (최대 255).
+    pub reconnects_since_power_on: u8,
+    /// 이번에 켜질 때의 리셋 원인 (ATmega32 MCUCSR).
+    pub reset_flags: u8,
+}
+
+/// 횟수가 멈추는 값. 이 값이면 "1000 번 이상"이다.
+pub const RECOVERY_COUNT_MAX: u16 = 1000;
+
+impl Recovery {
+    /// 전원을 새로 넣어 켜졌는가 (PORF).
+    pub fn powered_on(&self) -> bool {
+        self.reset_flags & 0x01 != 0
+    }
+    /// 워치독으로 다시 시작했는가 (WDRF). 부트로더를 거쳐 펌웨어를 올린 뒤에도 켜져 있다.
+    pub fn watchdog_reset(&self) -> bool {
+        self.reset_flags & 0x08 != 0
+    }
 }
 
 /// 스플릿 키보드의 메인 칩과 반대쪽 절반(I2C 로 연결된 MCP23018) 사이의 통신 상태.
@@ -222,6 +254,35 @@ fn parse_split_link(data: &[u8], version: (u8, u8, u8)) -> Option<SplitLink> {
     })
 }
 
+// RGB 밝기 한도 (`ledrender.c` 의 LED2_MAX_400MA_SUM, 762, LED_NUM_MAX). USB 로 연결했을 때의 값이다.
+const RGB_SUM_BUDGET: u16 = 5580;
+const RGB_SUM_PER_LED_MAX: u16 = 762;
+const RGB_LED_COUNT_MAX: u8 = 24;
+
+/// 자동 복구 기록을 알려 주는 첫 펌웨어 버전.
+pub const RECOVERY_FIRMWARE: (u8, u8, u8) = (2, 0, 2);
+// 통신 상태 뒤의 자동 복구 기록 (`recovery_diag_t`).
+const OFFSET_RECOVERY: usize = OFFSET_LINK + LINK_SIZE;
+const RECOVERY_SIZE: usize = 8;
+const RECOVERY_MARKER: u8 = 0xD2;
+
+/// 통신 상태 뒤의 자동 복구 기록을 읽는다. 없거나(2.0.1 이하) 표시가 맞지 않으면 `None`.
+fn parse_recovery(data: &[u8], version: (u8, u8, u8)) -> Option<Recovery> {
+    if version < RECOVERY_FIRMWARE {
+        return None;
+    }
+    let record = data.get(OFFSET_RECOVERY..OFFSET_RECOVERY + RECOVERY_SIZE)?;
+    if record[0] != RECOVERY_MARKER {
+        return None;
+    }
+    Some(Recovery {
+        stalls: u16::from_le_bytes([record[1], record[2]]),
+        hangs: u16::from_le_bytes([record[3], record[4]]),
+        reset_flags: record[5],
+        reconnects_since_power_on: record[6],
+    })
+}
+
 /// 설정 정보를 해석하지 못한 이유.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
@@ -317,6 +378,7 @@ impl DeviceInfo {
             numlock_layer: data[OFFSET_NUMLOCK_LAYER],
             debounce: data[OFFSET_DEBOUNCE],
             split_link: parse_split_link(data, version),
+            recovery: parse_recovery(data, version),
         })
     }
 
@@ -328,6 +390,27 @@ impl DeviceInfo {
     /// 커스텀 매크로의 칸 이어 쓰기를 아는 펌웨어인가. (2.0.0 이상, `macros::Chain`)
     pub fn has_custom_macro_chain(&self) -> bool {
         self.version >= crate::macros::CUSTOM_CHAIN_FIRMWARE
+    }
+
+    /// RGB 밝기로 쓸 수 있는 가장 큰 값. 이보다 크게 보내면 펌웨어가 이 값으로 낮춘다.
+    ///
+    /// 펌웨어(`ledrender.c`)는 밑판 LED 전체가 쓰는 R+G+B 합을 5580(약 400mA)으로 묶고, LED 개수로 나눠
+    /// LED 하나의 R+G+B 합 한도로 삼는다(762 를 넘지 않게). 밝기 값은 그 합을 3 으로 나눈 값이다.
+    /// 그래서 LED 가 18개면 5580 / 18 = 310 → 103, 4개면 762 → 254 다.
+    pub fn rgb_brightness_max(&self) -> u8 {
+        (self.rgb_sum_limit() / 3) as u8
+    }
+
+    /// RGB 밝기의 한도가 LED 개수 때문에 정해졌는가. (LED 가 8개 이상이면 그렇다)
+    pub fn rgb_brightness_limited_by_led_count(&self) -> bool {
+        self.led_count > 0 && RGB_SUM_BUDGET / u16::from(self.led_count.min(RGB_LED_COUNT_MAX)) < RGB_SUM_PER_LED_MAX
+    }
+
+    fn rgb_sum_limit(&self) -> u16 {
+        if self.led_count == 0 {
+            return RGB_SUM_PER_LED_MAX;
+        }
+        (RGB_SUM_BUDGET / u16::from(self.led_count.min(RGB_LED_COUNT_MAX))).min(RGB_SUM_PER_LED_MAX)
     }
 
     /// 퀵 매크로의 뒤 28바이트 영역을 쓰는 펌웨어인가. (1.5.0 이상)
@@ -446,6 +529,54 @@ mod tests {
         // 53바이트만 왔을 때도 문제없다.
         let short = &with_link([2, 0, 1], link)[..53];
         assert!(DeviceInfo::parse(short).unwrap().split_link.is_none());
+    }
+
+    fn with_recovery(version: [u8; 3], record: [u8; 8]) -> Vec<u8> {
+        let mut data = sample();
+        data[44..47].copy_from_slice(&version);
+        data[61..69].copy_from_slice(&record);
+        data
+    }
+
+    #[test]
+    fn recovery_record_follows_the_link_status_from_2_0_2() {
+        // 다시 연결 3번, 멈춤 258번(0x0102), 워치독으로 켜짐(0x08), 켜진 뒤 다시 연결 2번.
+        let data = with_recovery([2, 0, 2], [0xD2, 3, 0, 0x02, 0x01, 0x08, 2, 0]);
+        let recovery = DeviceInfo::parse(&data).unwrap().recovery.unwrap();
+        assert_eq!(recovery.stalls, 3);
+        assert_eq!(recovery.hangs, 258);
+        assert_eq!(recovery.reconnects_since_power_on, 2);
+        assert!(recovery.watchdog_reset());
+        assert!(!recovery.powered_on());
+    }
+
+    #[test]
+    fn recovery_record_needs_the_marker_and_2_0_2() {
+        let record = [0xD2, 1, 0, 0, 0, 0x01, 0, 0];
+        assert!(DeviceInfo::parse(&with_recovery([2, 0, 1], record)).unwrap().recovery.is_none(), "2.0.1 은 보내지 않는다");
+        let mut wrong = record;
+        wrong[0] = 0;
+        assert!(DeviceInfo::parse(&with_recovery([2, 0, 2], wrong)).unwrap().recovery.is_none(), "표시가 없으면 무시");
+        // 스플릿이 아니어도 온다. (통신 상태는 없음)
+        let mut data = with_recovery([2, 0, 2], record);
+        data[47] = 0; // 일반 기판
+        let info = DeviceInfo::parse(&data).unwrap();
+        assert!(info.split_link.is_none());
+        assert!(info.recovery.unwrap().powered_on());
+        // 61바이트만 왔을 때도 문제없다.
+        let short = &with_recovery([2, 0, 2], record)[..61];
+        assert!(DeviceInfo::parse(short).unwrap().recovery.is_none());
+    }
+
+    #[test]
+    fn rgb_brightness_max_follows_the_led_count() {
+        let mut info = DeviceInfo::parse(&sample()).unwrap();
+        // (LED 개수, 최대 밝기, LED 개수 때문인가)
+        for (leds, max, limited) in [(18, 103, true), (10, 186, true), (8, 232, true), (7, 254, false), (4, 254, false), (0, 254, false)] {
+            info.led_count = leds;
+            assert_eq!(info.rgb_brightness_max(), max, "LED {leds}개");
+            assert_eq!(info.rgb_brightness_limited_by_led_count(), limited, "LED {leds}개");
+        }
     }
 
     #[test]

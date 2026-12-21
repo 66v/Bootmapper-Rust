@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bm_core::bootloader::Bootloader;
-use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb};
+use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb, RECOVERY_COUNT_MAX};
 use bm_core::keys;
 use bm_core::layout::{
     COLUMNS, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, DUAL_ACTION_COUNT, LAYERS, QUICK_MACRO_BASE_SIZE,
@@ -375,6 +375,7 @@ fn info(options: &Options) -> AnyResult<()> {
     if let Some(text) = led_chips_text(&info) {
         println!("밑판 LED 칩     : {text}");
     }
+    println!("자동 복구       : {}", recovery_text(&info));
     println!("RGB LED 개수    : {}", info.led_count);
     println!(
         "퀵 매크로 한 칸 : {}바이트",
@@ -415,6 +416,29 @@ fn led_chips_text(info: &DeviceInfo) -> Option<String> {
     };
     let took = |ok: bool| if ok { "받음" } else { "받지 않음" };
     Some(format!("마지막 LED 데이터를 왼쪽 {} · 오른쪽 {}", took(chips.left), took(chips.right)))
+}
+
+/// 키보드가 멈췄을 때 스스로 풀린 횟수 (펌웨어 2.0.2 의 자동 복구). 누적 값이라 USB 를 다시 꽂아도 남는다.
+fn recovery_text(info: &DeviceInfo) -> String {
+    let Some(recovery) = info.recovery else {
+        return "알 수 없음 (펌웨어 2.0.2 부터 알려 줍니다)".to_string();
+    };
+    let count = |value: u16| {
+        if value >= RECOVERY_COUNT_MAX {
+            format!("{RECOVERY_COUNT_MAX}번 이상")
+        } else {
+            format!("{value}번")
+        }
+    };
+    let mut text = format!(
+        "PC 가 키 입력을 가져가지 않아 다시 연결 {} · 키보드가 멈춰 다시 시작 {} (누적)",
+        count(recovery.stalls),
+        count(recovery.hangs)
+    );
+    if recovery.reconnects_since_power_on > 0 {
+        text.push_str(&format!(" · 켜진 뒤 다시 연결 {}번", recovery.reconnects_since_power_on));
+    }
+    text
 }
 
 fn on_off(value: bool) -> &'static str {
