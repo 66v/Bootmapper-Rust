@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use bm_core::bootloader::Bootloader;
 use bm_core::custom_layout::{self, CustomLayout};
+use bm_core::quick_layout::{self, QuickLayout};
 use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb, RECOVERY_COUNT_MAX};
 use bm_core::keys;
 use bm_core::layout::{
@@ -501,6 +502,8 @@ struct Loaded {
     data: Vec<u8>,
     /// 커스텀 매크로의 칸 배치. 키보드는 펌웨어 버전, 파일은 20칸 배치 표시로 정한다(`custom_layout`).
     macro_layout: CustomLayout,
+    /// 퀵 매크로의 칸 배치. 키보드는 펌웨어 버전, 파일은 16칸 배치 표시로 정한다(`quick_layout`).
+    quick_layout: QuickLayout,
     /// 퀵 매크로에서, 원본에 실제로 있던 한 칸의 크기(48 또는 76).
     quick_slot_size: usize,
 }
@@ -508,7 +511,9 @@ struct Loaded {
 fn load_from_device(options: &Options, kind: Kind) -> AnyResult<Loaded> {
     let keyboard = open_keyboard(options.selection)?;
     let layout = keyboard.read_layout()?;
-    let macro_layout = CustomLayout::for_firmware(keyboard.read_info()?.version);
+    let version = keyboard.read_info()?.version;
+    let macro_layout = CustomLayout::for_firmware(version);
+    let quick_layout = QuickLayout::for_firmware(version);
     let mut quick_slot_size = QUICK_MACRO_SIZE;
 
     let data = match kind {
@@ -531,7 +536,7 @@ fn load_from_device(options: &Options, kind: Kind) -> AnyResult<Loaded> {
             table
         }
     };
-    Ok(Loaded { layout, data, macro_layout, quick_slot_size })
+    Ok(Loaded { layout, data, macro_layout, quick_layout, quick_slot_size })
 }
 
 fn extension(path: &str) -> String {
@@ -568,16 +573,21 @@ fn load_from_file(path: &str, kind: Kind, layout: BoardLayout) -> AnyResult<Load
     } else {
         custom_layout::V1
     };
-    Ok(Loaded { layout, data, macro_layout, quick_slot_size })
+    let quick_layout = if kind == Kind::QuickMacro && quick_layout::has_v2_marker(&data) {
+        quick_layout::V2
+    } else {
+        quick_layout::V1
+    };
+    Ok(Loaded { layout, data, macro_layout, quick_layout, quick_slot_size })
 }
 
 const LAYER_NAMES: [&str; LAYERS] = ["Normal", "FN", "FN2", "FN3"];
 
 /// 매크로 종류별 해석 방법, 한 칸의 크기, 칸 수, 화면에 쓸 이름.
-fn macro_shape(kind: Kind, macro_layout: CustomLayout) -> (MacroKind, usize, usize, &'static str) {
+fn macro_shape(kind: Kind, macro_layout: CustomLayout, quick: QuickLayout) -> (MacroKind, usize, usize, &'static str) {
     match kind {
         Kind::Macro => (MacroKind::Custom, macro_layout.size, macro_layout.count, "CST Mac"),
-        _ => (MacroKind::Quick, QUICK_MACRO_SIZE, QUICK_MACRO_COUNT, "Macro"),
+        _ => (MacroKind::Quick, quick.size, quick.count, "Qck Macro"),
     }
 }
 
@@ -595,7 +605,7 @@ fn read(options: &Options, kind: Kind) -> AnyResult<()> {
             }
         }
         Kind::Macro | Kind::QuickMacro => {
-            let (macro_kind, slot_size, count, title) = macro_shape(kind, loaded.macro_layout);
+            let (macro_kind, slot_size, count, title) = macro_shape(kind, loaded.macro_layout, loaded.quick_layout);
             for (index, slot) in loaded.data.chunks(slot_size).take(count).enumerate() {
                 let used = macros::decode(macro_kind, slot).used_bytes;
                 println!("{title}{:<2} ({used:3}/{slot_size}): {}", index + 1, hex_line(&slot[..used]));
@@ -633,7 +643,10 @@ fn print_loaded(kind: Kind, loaded: &Loaded, show_keys: bool) {
             if kind == Kind::Macro && loaded.macro_layout == custom_layout::V2 {
                 println!("커스텀 매크로 20칸 배치(펌웨어 2.1.0)입니다.");
             }
-            print_macros(kind, &loaded.data, show_keys, loaded.macro_layout);
+            if kind == Kind::QuickMacro && loaded.quick_layout == quick_layout::V2 {
+                println!("퀵 매크로 16칸 배치(펌웨어 2.1.0)입니다.");
+            }
+            print_macros(kind, &loaded.data, show_keys, loaded.macro_layout, loaded.quick_layout);
         }
     }
 }
@@ -684,8 +697,8 @@ fn print_dual_action(table: &[u8]) {
     println!("쓰는 칸 {used}/{DUAL_ACTION_COUNT}");
 }
 
-fn print_macros(kind: Kind, data: &[u8], show_keys: bool, macro_layout: CustomLayout) {
-    let (macro_kind, slot_size, count, title) = macro_shape(kind, macro_layout);
+fn print_macros(kind: Kind, data: &[u8], show_keys: bool, macro_layout: CustomLayout, quick: QuickLayout) {
+    let (macro_kind, slot_size, count, title) = macro_shape(kind, macro_layout, quick);
     for (index, slot) in data.chunks(slot_size).take(count).enumerate() {
         // 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.0.0)도 앞 칸에서 눌린 채 넘어온 키를 셈에 넣는다.
         let decoded = if kind == Kind::QuickMacro {
@@ -696,7 +709,7 @@ fn print_macros(kind: Kind, data: &[u8], show_keys: bool, macro_layout: CustomLa
         // 펌웨어 2.0.0 에서 녹화한 새 형식 퀵 매크로.
         // 앞 칸에서 눌린 채 넘어온 조합 키를 셈에 넣어야 이어 쓴 칸의 뗌을 누름으로 잘못 읽지 않는다.
         let new_format = if kind == Kind::QuickMacro {
-            quick::decode_slot_after(slot, &quick::held_before(data, index))
+            quick::decode_slot_after(slot, &quick::held_before_in(data, index, slot_size))
         } else {
             None
         };
@@ -825,6 +838,23 @@ fn compare(options: &Options, kind: Kind, path: &str) -> AnyResult<()> {
     println!("키보드: {}바이트", device.data.len());
     println!("파일  : {}바이트", file.data.len());
 
+    if kind == Kind::QuickMacro && (device.quick_layout == quick_layout::V2 || file.quick_layout == quick_layout::V2) {
+        if device.quick_layout != file.quick_layout {
+            println!("결과  : 칸 배치가 다릅니다(키보드 {}칸, 파일 {}칸). 화면 프로그램으로 파일을 열면 새 배치로 바꿉니다.", device.quick_layout.count, file.quick_layout.count);
+            return Ok(());
+        }
+        let shape = device.quick_layout;
+        let different: Vec<usize> = (0..shape.count)
+            .filter(|&index| shape.slot(&device.data, index) != shape.slot(&file.data, index))
+            .map(|index| index + 1)
+            .collect();
+        if different.is_empty() {
+            println!("결과  : {}칸이 모두 같습니다.", shape.count);
+        } else {
+            println!("결과  : 다른 칸 {different:?}");
+        }
+        return Ok(());
+    }
     if kind == Kind::QuickMacro {
         let compared = file.quick_slot_size.min(device.quick_slot_size);
         if compared != QUICK_MACRO_SIZE {
@@ -1084,13 +1114,12 @@ fn upload_quick_macros(options: &Options, path: &str) -> AnyResult<()> {
         )
         .into());
     }
+    let shape = QuickLayout::for_firmware(info.version);
+    let data = quick_file_for(data, shape)?;
     let (current, _) = read_quick_macros(&keyboard)?;
-    let different: Vec<String> = current
-        .chunks(QUICK_MACRO_SIZE)
-        .zip(data.chunks(QUICK_MACRO_SIZE))
-        .enumerate()
-        .filter(|(_, (on_keyboard, in_file))| on_keyboard != in_file)
-        .map(|(index, _)| (index + 1).to_string())
+    let different: Vec<String> = (0..shape.count)
+        .filter(|&index| shape.slot(&current, index) != shape.slot(&data, index))
+        .map(|index| (index + 1).to_string())
         .collect();
 
     if file.slot_size != QUICK_MACRO_SIZE {
@@ -1099,14 +1128,11 @@ fn upload_quick_macros(options: &Options, path: &str) -> AnyResult<()> {
             file.slot_size
         );
     }
+    let count = shape.count;
     if different.is_empty() {
-        println!("키보드의 퀵 매크로 {QUICK_MACRO_COUNT}칸이 이미 파일과 같습니다.");
+        println!("키보드의 퀵 매크로 {count}칸이 이미 파일과 같습니다.");
     } else {
-        println!(
-            "키보드와 파일이 다른 칸: {} ({QUICK_MACRO_COUNT}칸 중 {}칸)",
-            different.join(", "),
-            different.len()
-        );
+        println!("키보드와 파일이 다른 칸: {} ({count}칸 중 {}칸)", different.join(", "), different.len());
     }
     if !options.yes {
         if !different.is_empty() {
@@ -1117,10 +1143,40 @@ fn upload_quick_macros(options: &Options, path: &str) -> AnyResult<()> {
     }
 
     keyboard.write_quick_macros(&data)?;
-    println!(
-        "퀵 매크로를 올렸습니다. 키보드에서 다시 읽어 {QUICK_MACRO_COUNT}칸이 파일과 같은지 확인했습니다."
-    );
+    println!("퀵 매크로를 올렸습니다. 키보드에서 다시 읽어 파일과 같은지 확인했습니다.");
     Ok(())
+}
+
+/// 퀵 매크로 파일을 키보드의 칸 배치에 맞춘다. (`macro_file_for` 의 퀵 매크로판)
+fn quick_file_for(data: Vec<u8>, keyboard_layout: QuickLayout) -> AnyResult<Vec<u8>> {
+    let marked = quick_layout::has_v2_marker(&data);
+    match (keyboard_layout == quick_layout::V2, marked) {
+        (false, true) => Err("펌웨어 2.1.0 의 16칸 배치로 저장한 파일입니다. 이 키보드(12칸 배치)에는 올릴 수 없습니다.".into()),
+        (false, false) | (true, true) => Ok(data),
+        (true, false) => {
+            if quick_layout::is_empty(&data, quick_layout::V1) {
+                let mut data = data;
+                quick_layout::put_v2_marker(&mut data);
+                return Ok(data);
+            }
+            let converted = quick_layout::convert_v1_to_v2(&data)?;
+            if !converted.moved.is_empty() {
+                let moved: Vec<String> = converted
+                    .moved
+                    .iter()
+                    .map(|&(from, to)| format!("{} → {}", keys::label(from), if to == 0 { "-".to_string() } else { keys::label(to) }))
+                    .collect();
+                return Err(format!(
+                    "예전 12칸 배치의 파일입니다. 16칸 배치로 바꾸면 매크로 키의 자리가 바뀌어({}) 키맵도 함께 바꿔야 합니다. \
+                     화면 프로그램(bootmapper.exe)에서 이 파일을 열고 \"모두 올리기\"로 키맵과 함께 올리세요.",
+                    moved.join(", ")
+                )
+                .into());
+            }
+            println!("예전 12칸 배치의 파일을 16칸 배치로 바꿔 올립니다. 매크로 키의 자리는 그대로입니다.");
+            Ok(converted.data)
+        }
+    }
 }
 
 fn bootloader_command(options: &Options, action: &str) -> AnyResult<()> {

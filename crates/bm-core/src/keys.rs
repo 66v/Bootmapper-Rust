@@ -10,7 +10,7 @@
 pub const LSHIFT: u8 = 104;
 /// 펌웨어가 매크로에서 키로 다루는 번호의 상한(이 값은 빠진다). (`keymap.h` 의 `KEY_MAX`)
 pub const KEY_MAX: u8 = 189;
-/// 퀵 매크로 녹화를 시작하고 끝내는 키 "Qck Macro". (`keymap.h` 의 `KEY_QUICK_MACRO`)
+/// 퀵 매크로 녹화를 시작하고 끝내는 키 "Qck Macro Start". 1.1.0 까지 이름은 "Qck Macro". (`keymap.h` 의 `KEY_QUICK_MACRO`)
 pub const QUICK_MACRO_RECORD: u8 = 242;
 /// 퀵 매크로를 녹화하는 동안 누를 때마다 0.5초 쉼을 더하는 키 "Qck Macro Delay".
 /// 펌웨어 2.0.0 부터 있다. (`keymap.h` 의 `KEY_QUICK_DELAY`)
@@ -33,7 +33,7 @@ pub enum KeyKind {
     EscTilde,
     /// 189–200 은 커스텀 매크로 1–12번, 177–184 는 13–20번(펌웨어 2.1.0)을 재생하는 키. 값은 0부터 센 매크로 번호.
     CustomMacro(u8),
-    /// 201–212. 퀵 매크로 1–12번을 재생하는 키. 값은 0부터 센 매크로 번호.
+    /// 201–212 는 퀵 매크로 1–12번, 185–188 은 13–16번(펌웨어 2.1.0)을 재생하는 키. 값은 0부터 센 매크로 번호.
     QuickMacro(u8),
     /// 214–237. 듀얼 액션 1–24번 키. 값은 0부터 센 번호.
     DualAction(u8),
@@ -79,19 +79,20 @@ const NAMES: &[(u8, &str)] = &[
     (176, "~ ESC"),
     (177, "CST Mac13"), (178, "CST Mac14"), (179, "CST Mac15"), (180, "CST Mac16"),
     (181, "CST Mac17"), (182, "CST Mac18"), (183, "CST Mac19"), (184, "CST Mac20"),
+    (185, "Qck Macro13"), (186, "Qck Macro14"), (187, "Qck Macro15"), (188, "Qck Macro16"),
     (189, "CST Mac1"), (190, "CST Mac2"), (191, "CST Mac3"), (192, "CST Mac4"),
     (193, "CST Mac5"), (194, "CST Mac6"), (195, "CST Mac7"), (196, "CST Mac8"),
     (197, "CST Mac9"), (198, "CST Mac10"), (199, "CST Mac11"), (200, "CST Mac12"),
-    (201, "Macro1"), (202, "Macro2"), (203, "Macro3"), (204, "Macro4"), (205, "Macro5"),
-    (206, "Macro6"), (207, "Macro7"), (208, "Macro8"), (209, "Macro9"), (210, "Macro10"),
-    (211, "Macro11"), (212, "Macro12"),
+    (201, "Qck Macro1"), (202, "Qck Macro2"), (203, "Qck Macro3"), (204, "Qck Macro4"),
+    (205, "Qck Macro5"), (206, "Qck Macro6"), (207, "Qck Macro7"), (208, "Qck Macro8"),
+    (209, "Qck Macro9"), (210, "Qck Macro10"), (211, "Qck Macro11"), (212, "Qck Macro12"),
     (214, "Dual Act1"), (215, "Dual Act2"), (216, "Dual Act3"), (217, "Dual Act4"),
     (218, "Dual Act5"), (219, "Dual Act6"), (220, "Dual Act7"), (221, "Dual Act8"),
     (222, "Dual Act9"), (223, "Dual Act10"), (224, "Dual Act11"), (225, "Dual Act12"),
     (226, "Dual Act13"), (227, "Dual Act14"), (228, "Dual Act15"), (229, "Dual Act16"),
     (230, "Dual Act17"), (231, "Dual Act18"), (232, "Dual Act19"), (233, "Dual Act20"),
     (234, "Dual Act21"), (235, "Dual Act22"), (236, "Dual Act23"), (237, "Dual Act24"),
-    (240, "Qck Macro Delay"), (241, "RGB mode"), (242, "Qck Macro"), (243, "LOCK WIN"), (244, "LOCK KEY"),
+    (240, "Qck Macro Delay"), (241, "RGB mode"), (242, "Qck Macro Start"), (243, "LOCK WIN"), (244, "LOCK KEY"),
     (245, "LED on/off"), (246, "FN3"), (247, "toggle FN3"), (248, "FN2"), (249, "LED BR DN"),
     (250, "LED BR UP"), (251, "Nor"), (252, "toggle FN2"), (253, "LED mode"), (254, "FN"),
 ];
@@ -131,7 +132,25 @@ pub fn find(name: &str) -> Option<u8> {
     if let Some(index) = name.strip_prefix('#').and_then(|number| number.parse().ok()) {
         return Some(index);
     }
-    NAMES.iter().find(|(_, known)| known.eq_ignore_ascii_case(name)).map(|&(index, _)| index)
+    NAMES
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(name))
+        .map(|&(index, _)| index)
+        .or_else(|| legacy_name(name))
+}
+
+/// 1.1.0 까지 쓰던 이름. 퀵 매크로 키는 "Macro1"–"Macro12", 녹화 키는 "Qck Macro" 였다.
+/// 예전에 적어 둔 이름도 그대로 찾을 수 있게 한다.
+fn legacy_name(name: &str) -> Option<u8> {
+    if name.eq_ignore_ascii_case("Qck Macro") {
+        return Some(QUICK_MACRO_RECORD);
+    }
+    let (head, number) = name.split_at_checked(5)?;
+    if !head.eq_ignore_ascii_case("Macro") {
+        return None;
+    }
+    let number: u8 = number.parse().ok()?;
+    (1..=12).contains(&number).then(|| 200 + number)
 }
 
 /// 이름이 있는 번호를 번호 순으로 돌려준다.
@@ -149,6 +168,7 @@ pub fn kind(index: u8) -> KeyKind {
         141..=158 => KeyKind::Extended,
         176 => KeyKind::EscTilde,
         177..=184 => KeyKind::CustomMacro(12 + (index - 177)),
+        185..=188 => KeyKind::QuickMacro(12 + (index - 185)),
         189..=200 => KeyKind::CustomMacro(index - 189),
         201..=212 => KeyKind::QuickMacro(index - 201),
         214..=237 => KeyKind::DualAction(index - 214),
@@ -222,6 +242,17 @@ mod tests {
         }
         assert_eq!(name(145), Some("F13"));
         assert_eq!(name(156), Some("F24"));
+    }
+
+    #[test]
+    fn old_quick_macro_names_still_resolve() {
+        assert_eq!(find("Qck Macro1"), Some(201));
+        assert_eq!(find("Macro1"), Some(201));
+        assert_eq!(find("macro12"), Some(212));
+        assert_eq!(find("Macro13"), None);
+        assert_eq!(find("Qck Macro"), Some(QUICK_MACRO_RECORD));
+        assert_eq!(find("Qck Macro Start"), Some(QUICK_MACRO_RECORD));
+        assert_eq!(label(QUICK_MACRO_RECORD), "Qck Macro Start");
     }
 
     #[test]

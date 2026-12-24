@@ -1,6 +1,7 @@
 //! 창 전체. 위에 키보드 고르는 줄, 가운데에 탭, 아래에 진행 상황이 있다.
 
 use bm_core::custom_layout::{self, CustomLayout};
+use bm_core::quick_layout::QuickLayout;
 use bm_core::macros::MacroKind;
 use bm_core::savefile::Region;
 use eframe::egui;
@@ -281,6 +282,7 @@ impl App {
                     self.custom_macros.set_device(loaded.layout, loaded.custom_macros.clone());
                     self.custom_macros.set_new_format(loaded.info.has_custom_macro_chain());
                     self.quick_macros.set_new_format(loaded.info.has_quick_macro_v2());
+                    self.quick_macros.set_quick_layout(QuickLayout::for_firmware(loaded.info.version));
                     self.quick_macros.set_device(loaded.layout, Some(loaded.quick_macros.clone()));
                     self.loaded = Some(loaded);
                 }
@@ -591,7 +593,12 @@ impl eframe::App for App {
             self.worker.submit(job);
         }
         // 커스텀 매크로를 새 배치(2.1.0)로 바꾸며 자리가 바뀐 매크로 키를 키맵에도 적용한다.
-        if let Some(moved) = self.custom_macros.take_key_moves() {
+        let moved: Vec<(u8, u8)> = [self.custom_macros.take_key_moves(), self.quick_macros.take_key_moves()]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        if !moved.is_empty() {
             let cells = self.keymap.remap_macro_keys(&moved);
             notes.push((
                 tr!(

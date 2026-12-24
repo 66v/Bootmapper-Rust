@@ -122,7 +122,7 @@ mod tests {
 
         assert_eq!(group_title(keys::QUICK_MACRO_RECORD), Some(quick));
         assert_eq!(group_title(keys::QUICK_MACRO_DELAY), Some(quick));
-        assert_eq!(keys::name(keys::QUICK_MACRO_RECORD), Some("Qck Macro"));
+        assert_eq!(keys::name(keys::QUICK_MACRO_RECORD), Some("Qck Macro Start"));
         assert_eq!(keys::name(keys::QUICK_MACRO_DELAY), Some("Qck Macro Delay"));
 
         // 묶음 안에서는 녹화 키, 쉼 키, Macro1 순서다.

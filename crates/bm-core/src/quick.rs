@@ -59,7 +59,12 @@ pub fn format_of(slot: &[u8]) -> SlotFormat {
 
 /// 퀵 매크로 12칸 가운데 새 형식인 칸이 있는가.
 pub fn uses_new_format(data: &[u8]) -> bool {
-    data.chunks(QUICK_MACRO_SIZE).any(|slot| format_of(slot) != SlotFormat::Legacy)
+    uses_new_format_in(data, QUICK_MACRO_SIZE)
+}
+
+/// `uses_new_format` 과 같지만 칸 크기를 준다. (펌웨어 2.1.0 은 56바이트, `quick_layout`)
+pub fn uses_new_format_in(data: &[u8], slot_size: usize) -> bool {
+    data.chunks(slot_size).any(|slot| format_of(slot) != SlotFormat::Legacy)
 }
 
 /// 새 형식 칸의 한 항목.
@@ -184,11 +189,16 @@ fn decode_slot_with_held(slot: &[u8], mut held: Vec<u8>) -> Option<Slot> {
 /// 칸 끝에 "다음 칸에서 이어짐"이 있고 다음 칸이 이어 쓴 칸이면 이어서 푼다. 돌려주는 값은
 /// 칸마다 하나다. `start` 칸이 새 형식으로 녹화를 시작한 칸이 아니면 빈 목록이다.
 pub fn decode_chain(data: &[u8], start: usize) -> Vec<(usize, Slot)> {
+    decode_chain_in(data, start, QUICK_MACRO_SIZE)
+}
+
+/// `decode_chain` 과 같지만 칸 크기를 준다. (펌웨어 2.1.0 은 56바이트, `quick_layout`)
+pub fn decode_chain_in(data: &[u8], start: usize, slot_size: usize) -> Vec<(usize, Slot)> {
     let mut chain = Vec::new();
     let mut held = Vec::new();
     let mut index = start;
     loop {
-        let Some(slot) = data.get(index * QUICK_MACRO_SIZE..(index + 1) * QUICK_MACRO_SIZE) else {
+        let Some(slot) = data.get(index * slot_size..(index + 1) * slot_size) else {
             break;
         };
         let expected = if index == start { SlotFormat::Start } else { SlotFormat::Continuation };
@@ -290,18 +300,23 @@ pub fn encoded_len(items: &[Item], continues: bool) -> Result<usize, EncodeError
 ///
 /// 남는 바이트는 0(끝 표시)으로 채운다. 조합 키의 누름과 뗌이 짝이 맞는지는 `check_held` 로 본다.
 pub fn encode_slot(items: &[Item], resume: bool, continues: bool) -> Result<Vec<u8>, EncodeError> {
+    encode_slot_sized(items, resume, continues, QUICK_MACRO_SIZE)
+}
+
+/// `encode_slot` 과 같지만 칸 크기를 준다. (펌웨어 2.1.0 은 56바이트, `quick_layout`)
+pub fn encode_slot_sized(items: &[Item], resume: bool, continues: bool, size: usize) -> Result<Vec<u8>, EncodeError> {
     let body = item_bytes(items)?;
     let needed = 1 + body.len() + usize::from(continues);
-    if needed > QUICK_MACRO_SIZE {
-        return Err(EncodeError::TooLong { needed, max: QUICK_MACRO_SIZE });
+    if needed > size {
+        return Err(EncodeError::TooLong { needed, max: size });
     }
-    let mut slot = Vec::with_capacity(QUICK_MACRO_SIZE);
+    let mut slot = Vec::with_capacity(size);
     slot.push(if resume { HEAD_CONTINUE } else { HEAD_START });
     slot.extend(body);
     if continues {
         slot.push(NEXT);
     }
-    slot.resize(QUICK_MACRO_SIZE, 0);
+    slot.resize(size, 0);
     Ok(slot)
 }
 
@@ -350,9 +365,14 @@ pub fn check_held(items: &[Item], held_in: &[u8], continues: bool) -> Result<Vec
 ///
 /// 이어지는 칸들을 거슬러 올라가 녹화를 시작한 칸을 찾고, 거기서부터 풀어서 구한다. 이어지지 않으면 빈 목록이다.
 pub fn held_before(data: &[u8], slot: usize) -> Vec<u8> {
+    held_before_in(data, slot, QUICK_MACRO_SIZE)
+}
+
+/// `held_before` 와 같지만 칸 크기를 준다. (펌웨어 2.1.0 은 56바이트, `quick_layout`)
+pub fn held_before_in(data: &[u8], slot: usize, slot_size: usize) -> Vec<u8> {
     let mut start = slot;
     while start > 0 {
-        let Some(bytes) = data.get(start * QUICK_MACRO_SIZE..(start + 1) * QUICK_MACRO_SIZE) else {
+        let Some(bytes) = data.get(start * slot_size..(start + 1) * slot_size) else {
             return Vec::new();
         };
         if format_of(bytes) != SlotFormat::Continuation {
@@ -363,7 +383,7 @@ pub fn held_before(data: &[u8], slot: usize) -> Vec<u8> {
     if start == slot {
         return Vec::new();
     }
-    decode_chain(data, start)
+    decode_chain_in(data, start, slot_size)
         .into_iter()
         .take_while(|(index, _)| *index < slot)
         .last()

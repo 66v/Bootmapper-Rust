@@ -41,7 +41,8 @@ pub struct KeymapTab {
     filter: String,
     /// 올리기 전에 확인을 묻는 창이 떠 있는가.
     confirming: bool,
-    /// 펌웨어가 커스텀 매크로 13–20번(CST Mac13–20, 2.1.0)을 아는가. 모르면 목록에 보이지 않는다.
+    /// 펌웨어가 커스텀 매크로 13–20번(CST Mac13–20)과 퀵 매크로 13–16번(Qck Macro13–16)을 아는가(2.1.0).
+    /// 모르면 목록에 보이지 않는다.
     more_macros: bool,
 }
 
@@ -346,9 +347,10 @@ impl KeymapTab {
         debug_assert!(self.selected.is_none_or(|cell| cell < layout.layer_size()));
         let enabled = self.selected.is_some();
         let none_label = tr!("없음 (칸 비우기)", "None (clear the key)", "なし (キーを空にする)");
-        // CST Mac13–20(177–184)은 펌웨어 2.1.0 부터 있다. 그 전 펌웨어에서는 아무 일도 하지 않는 키라 보이지 않게 한다.
+        // CST Mac13–20(177–184)과 Qck Macro13–16(185–188)은 펌웨어 2.1.0 부터 있다. 그 전 펌웨어에서는 아무 일도
+        // 하지 않는 키라 보이지 않게 한다.
         let more_macros = self.more_macros;
-        let allow = move |index: u8| more_macros || !(177..=184).contains(&index);
+        let allow = move |index: u8| more_macros || !(177..=188).contains(&index);
         let picked = picker::show(ui, &mut self.filter, enabled, allow, Some(&none_label));
         if let (Some(index), Some(cell)) = (picked, self.selected) {
             self.edited[layer_start + cell] = index;
@@ -422,7 +424,7 @@ mod tests {
     fn the_delay_key_is_shortened_only_in_the_table() {
         assert_eq!(cell_label(keys::QUICK_MACRO_DELAY), "Q.M.Delay");
         assert_eq!(keys::label(keys::QUICK_MACRO_DELAY), "Qck Macro Delay");
-        assert_eq!(cell_label(keys::QUICK_MACRO_RECORD), "Qck Macro");
+        assert_eq!(keys::label(keys::QUICK_MACRO_RECORD), "Qck Macro Start");
     }
 
     #[test]

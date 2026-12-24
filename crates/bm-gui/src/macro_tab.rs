@@ -23,9 +23,10 @@
 //! 동작 칸을 누르면 누름 줄과 뗌 줄 두 줄로 나눈다.
 
 use bm_core::custom_layout::{self, CustomLayout};
+use bm_core::quick_layout::{self, QuickLayout};
 use bm_core::keys::{self, KeyKind};
 use bm_core::layout::{
-    BoardLayout, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
+    BoardLayout, QUICK_MACRO_COUNT,
 };
 use bm_core::macros::{self, Action, MacroKind, DELAY_MAX};
 use bm_core::quick::{self, Item, SlotFormat};
@@ -79,6 +80,8 @@ pub struct MacroTab {
     confirming: bool,
     /// 커스텀 매크로의 칸 배치. 펌웨어 2.1.0 부터 20칸 × 100바이트다(`custom_layout`). 퀵 매크로는 쓰지 않는다.
     custom_layout: CustomLayout,
+    /// 퀵 매크로의 칸 배치. 펌웨어 2.1.0 부터 16칸 × 56바이트다(`quick_layout`). 커스텀 매크로는 쓰지 않는다.
+    quick_layout: QuickLayout,
     /// 예전 배치의 매크로를 새 배치로 바꿨을 때 자리가 바뀐 매크로 키 (예전 키, 새 키).
     /// 화면(App)이 꺼내서 키맵에도 적용한다(`take_key_moves`).
     key_moves: Option<Vec<(u8, u8)>>,
@@ -208,13 +211,65 @@ fn next_action(action: Action) -> Action {
     }
 }
 
+/// 칸에 줄이 얼마나 들어가는지 (`MacroTab::row_budget`).
+struct RowBudget {
+    rows: usize,
+    /// 남은 자리를 눌렀다 떼는 일반 키로 채웠을 때의 줄 수.
+    max_rows: usize,
+    used: usize,
+    size: usize,
+    /// 눌렀다 떼는 일반 키 한 줄의 바이트.
+    tap: usize,
+}
+
+impl RowBudget {
+    /// "5/25줄" 처럼 짧게.
+    fn short(&self) -> String {
+        let (rows, max) = (self.rows, self.max_rows);
+        tr!("{rows:>2}/{max:<2}줄", "{rows:>2}/{max:<2} rows", "{rows:>2}/{max:<2} 行")
+    }
+
+    /// 마우스를 올렸을 때 보여 줄 자세한 설명.
+    fn detail(&self, kind: MacroKind) -> String {
+        let (rows, max, used, size, tap) = (self.rows, self.max_rows, self.used, self.size, self.tap);
+        let more = max - rows;
+        let head = tr!(
+            "지금 {rows}줄, 눌렀다 떼는 키를 {more}줄 더 넣을 수 있습니다(최대 {max}줄). 바이트로는 {used}/{size}.",
+            "{rows} rows now; {more} more press-and-release rows fit (up to {max}). In bytes: {used}/{size}.",
+            "現在 {rows} 行、押して離すキーをあと {more} 行入れられます(最大 {max} 行)。バイトでは {used}/{size}。"
+        );
+        let rule = match (kind, tap) {
+            (MacroKind::Custom, _) => tr!(
+                "커스텀 매크로: 눌렀다 떼는 줄 4바이트, 누름·뗌 줄 2바이트. 쉬는 시간은 줄에 함께 들어가 따로 차지하지 않습니다.",
+                "Custom macro: a press-and-release row takes 4 bytes, a press or release row 2. Delays are stored in the row and take no extra space.",
+                "カスタムマクロ: 押して離す行 4 バイト、押す・離す行 2 バイト。待ち時間は行に含まれ、別に場所を取りません。"
+            ),
+            (MacroKind::Quick, 1) => tr!(
+                "퀵 매크로: 눌렀다 떼는 일반 키 1바이트, 조합 키의 누름·뗌 각 1바이트, 쉼 1바이트(21.5초까지), 머리표 1바이트.",
+                "Quick macro: a normal press-and-release key takes 1 byte, a modifier press or release 1 each, a wait 1 (up to 21.5 s), plus a 1-byte header.",
+                "クイックマクロ: 押して離す通常キー 1 バイト、修飾キーの押す・離す 各 1 バイト、待ち 1 バイト(21.5 秒まで)、先頭 1 バイト。"
+            ),
+            (MacroKind::Quick, _) => tr!(
+                "퀵 매크로(예전 형식): 눌렀다 떼는 줄 2바이트, 누름·뗌 줄 1바이트.",
+                "Quick macro (old format): a press-and-release row takes 2 bytes, a press or release row 1.",
+                "クイックマクロ(旧形式): 押して離す行 2 バイト、押す・離す行 1 バイト。"
+            ),
+        };
+        format!("{head}\n{rule}")
+    }
+}
+
 /// 예전 배치를 새 배치로 바꾼 결과를 알리는 글.
-fn conversion_note(converted: &custom_layout::Converted) -> String {
+fn conversion_note(kind: MacroKind, converted: &custom_layout::Converted) -> String {
+    let prefix = match kind {
+        MacroKind::Custom => "CST Mac",
+        MacroKind::Quick => "Qck Macro",
+    };
     let long: Vec<String> = converted
         .slots_used
         .iter()
         .filter(|&&(_, _, used)| used > 1)
-        .map(|&(old, _, used)| format!("CST Mac{} ({used})", old + 1))
+        .map(|&(old, _, used)| format!("{prefix}{} ({used})", old + 1))
         .collect();
     let moved: Vec<String> = converted
         .moved
@@ -227,11 +282,18 @@ fn conversion_note(converted: &custom_layout::Converted) -> String {
             }
         })
         .collect();
-    let mut text = tr!(
-        "커스텀 매크로를 20칸 배치로 바꿨습니다. 키보드에는 아직 쓰지 않았습니다.",
-        "Converted the custom macros to the 20-slot layout. Nothing has been written to the keyboard yet.",
-        "カスタムマクロを 20 スロット配置に変換しました。キーボードにはまだ書き込んでいません。"
-    );
+    let mut text = match kind {
+        MacroKind::Custom => tr!(
+            "커스텀 매크로를 20칸 배치로 바꿨습니다. 키보드에는 아직 쓰지 않았습니다.",
+            "Converted the custom macros to the 20-slot layout. Nothing has been written to the keyboard yet.",
+            "カスタムマクロを 20 スロット配置に変換しました。キーボードにはまだ書き込んでいません。"
+        ),
+        MacroKind::Quick => tr!(
+            "퀵 매크로를 16칸 배치로 바꿨습니다. 키보드에는 아직 쓰지 않았습니다.",
+            "Converted the quick macros to the 16-slot layout. Nothing has been written to the keyboard yet.",
+            "クイックマクロを 16 スロット配置に変換しました。キーボードにはまだ書き込んでいません。"
+        ),
+    };
     if !long.is_empty() {
         let list = long.join(", ");
         text.push_str(&tr!(" 여러 칸을 쓰는 매크로: {list}.", " Macros using several slots: {list}.", " 複数スロットを使うマクロ: {list}。"));
@@ -266,6 +328,7 @@ impl MacroTab {
             filter: String::new(),
             confirming: false,
             custom_layout: custom_layout::V1,
+            quick_layout: quick_layout::V1,
             key_moves: None,
         }
     }
@@ -273,14 +336,14 @@ impl MacroTab {
     fn slot_size(&self) -> usize {
         match self.kind {
             MacroKind::Custom => self.custom_layout.size,
-            MacroKind::Quick => QUICK_MACRO_SIZE,
+            MacroKind::Quick => self.quick_layout.size,
         }
     }
 
     fn slot_count(&self) -> usize {
         match self.kind {
             MacroKind::Custom => self.custom_layout.count,
-            MacroKind::Quick => QUICK_MACRO_COUNT,
+            MacroKind::Quick => self.quick_layout.count,
         }
     }
 
@@ -288,7 +351,7 @@ impl MacroTab {
     fn data_len(&self) -> usize {
         match self.kind {
             MacroKind::Custom => custom_layout::REGION_SIZE,
-            MacroKind::Quick => QUICK_MACRO_SIZE * QUICK_MACRO_COUNT,
+            MacroKind::Quick => quick_layout::REGION_SIZE,
         }
     }
 
@@ -302,6 +365,48 @@ impl MacroTab {
         }
     }
 
+    /// 퀵 매크로의 칸 배치를 정한다. 펌웨어 버전으로 고른다(`QuickLayout::for_firmware`).
+    pub fn set_quick_layout(&mut self, layout: QuickLayout) {
+        if self.quick_layout != layout {
+            self.quick_layout = layout;
+            self.selected = None;
+            self.rows.clear();
+            self.row_error = None;
+        }
+    }
+
+    /// 펌웨어가 새 배치(2.1.0: 커스텀 20칸, 퀵 16칸)를 쓰는가.
+    fn on_new_layout(&self) -> bool {
+        match self.kind {
+            MacroKind::Custom => self.custom_layout == custom_layout::V2,
+            MacroKind::Quick => self.quick_layout == quick_layout::V2,
+        }
+    }
+
+    /// 새 배치로 썼다는 표시가 있는가.
+    fn has_new_layout_marker(&self, data: &[u8]) -> bool {
+        match self.kind {
+            MacroKind::Custom => custom_layout::has_v2_marker(data),
+            MacroKind::Quick => quick_layout::has_v2_marker(data),
+        }
+    }
+
+    /// 예전 배치로 볼 때 매크로가 하나도 없는가.
+    fn old_layout_is_empty(&self, data: &[u8]) -> bool {
+        match self.kind {
+            MacroKind::Custom => custom_layout::is_empty(data, custom_layout::V1),
+            MacroKind::Quick => quick_layout::is_empty(data, quick_layout::V1),
+        }
+    }
+
+    /// 예전 배치를 새 배치로 바꾼다.
+    fn convert_layout(&self, data: &[u8]) -> Result<custom_layout::Converted, custom_layout::ConvertError> {
+        match self.kind {
+            MacroKind::Custom => custom_layout::convert_v1_to_v2(data),
+            MacroKind::Quick => quick_layout::convert_v1_to_v2(data),
+        }
+    }
+
     /// 예전 배치를 바꾸면서 자리가 바뀐 매크로 키를 꺼낸다. 화면이 키맵에 적용한다.
     pub fn take_key_moves(&mut self) -> Option<Vec<(u8, u8)>> {
         self.key_moves.take()
@@ -312,18 +417,17 @@ impl MacroTab {
     /// 2.0.x 키보드에 2.1.0 을 올리면 매크로 영역은 지워지지 않고 예전 배치로 남는다. 이 프로그램이 20칸 배치로
     /// 올릴 때 적는 표시가 없고 매크로가 있으면 예전 배치로 본다.
     fn needs_conversion(&self) -> bool {
-        self.kind == MacroKind::Custom
-            && self.custom_layout == custom_layout::V2
-            && self.buffer.edited.len() == custom_layout::REGION_SIZE
-            && !custom_layout::has_v2_marker(&self.buffer.edited)
-            && !custom_layout::is_empty(&self.buffer.edited, custom_layout::V1)
+        self.on_new_layout()
+            && self.buffer.edited.len() == self.data_len()
+            && !self.has_new_layout_marker(&self.buffer.edited)
+            && !self.old_layout_is_empty(&self.buffer.edited)
     }
 
     /// 예전 12칸 배치를 20칸 배치로 바꿔 고친 내용으로 둔다. 키보드에는 아직 쓰지 않는다.
     fn convert_to_v2(&mut self, notes: &mut Notes) {
-        match custom_layout::convert_v1_to_v2(&self.buffer.edited) {
+        match self.convert_layout(&self.buffer.edited) {
             Ok(converted) => {
-                notes.push((conversion_note(&converted), false));
+                notes.push((conversion_note(self.kind, &converted), false));
                 self.buffer.edited = converted.data;
                 self.selected = None;
                 self.rows.clear();
@@ -346,8 +450,11 @@ impl MacroTab {
     /// 키보드에 올릴 바이트. 20칸 배치면 표시를 적는다(`custom_layout::V2_MARKER`).
     fn data_for_upload(&self) -> Vec<u8> {
         let mut data = self.buffer.edited.clone();
-        if self.kind == MacroKind::Custom && self.custom_layout == custom_layout::V2 {
-            custom_layout::put_v2_marker(&mut data);
+        if self.on_new_layout() {
+            match self.kind {
+                MacroKind::Custom => custom_layout::put_v2_marker(&mut data),
+                MacroKind::Quick => quick_layout::put_v2_marker(&mut data),
+            }
         }
         data
     }
@@ -356,7 +463,7 @@ impl MacroTab {
     fn slot_title(&self, slot: usize) -> String {
         match self.kind {
             MacroKind::Custom => format!("CST Mac{}", slot + 1),
-            MacroKind::Quick => format!("Macro{}", slot + 1),
+            MacroKind::Quick => format!("Qck Macro{}", slot + 1),
         }
     }
 
@@ -392,7 +499,7 @@ impl MacroTab {
     fn held_before(&self, slot: usize) -> Vec<u8> {
         match self.kind {
             MacroKind::Custom => macros::custom_held_before_in(&self.buffer.edited, slot, self.slot_size()),
-            MacroKind::Quick => quick::held_before(&self.buffer.edited, slot),
+            MacroKind::Quick => quick::held_before_in(&self.buffer.edited, slot, self.slot_size()),
         }
     }
 
@@ -443,20 +550,68 @@ impl MacroTab {
     /// 고른 칸의 바이트를 풀어 `rows` 에 담는다.
     fn reload_rows(&mut self) {
         (self.rows, self.resume, self.continues) = match self.selected {
-            Some(slot) => match self.new_format_slot(slot) {
-                Some(decoded) => {
-                    (rows_from_items(&decoded.items), decoded.format == SlotFormat::Continuation, decoded.continues)
-                }
-                None => {
-                    let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
-                    let rows = macros::actions(&decoded.steps).into_iter().map(Row::Key).collect();
-                    (rows, decoded.resume, decoded.continues)
-                }
-            },
+            Some(slot) => self.slot_rows(slot),
             None => (Vec::new(), false, false),
         };
         self.row_error = None;
         self.clear_selection();
+    }
+
+    /// 칸 하나를 화면의 줄로 푼다. (줄들, 앞 칸에서 이어지는가, 다음 칸으로 이어지는가)
+    fn slot_rows(&self, slot: usize) -> (Vec<Row>, bool, bool) {
+        match self.new_format_slot(slot) {
+            Some(decoded) => {
+                (rows_from_items(&decoded.items), decoded.format == SlotFormat::Continuation, decoded.continues)
+            }
+            None => {
+                let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
+                let rows = macros::actions(&decoded.steps).into_iter().map(Row::Key).collect();
+                (rows, decoded.resume, decoded.continues)
+            }
+        }
+    }
+
+    /// 칸에 줄이 얼마나 들어가는지. 매크로 종류마다 줄 하나가 차지하는 바이트가 달라서, 사용자에게는
+    /// 바이트 대신 "지금 줄 수 / 최대 줄 수"로 보여 준다. 최대 줄 수는 남은 자리를 눌렀다 떼는 일반 키로
+    /// 채웠을 때의 줄 수다.
+    fn row_budget(&self, rows: &[Row], resume: bool, continues: bool) -> RowBudget {
+        let size = self.slot_size();
+        let quick_new = self.kind == MacroKind::Quick && self.edits_new_format();
+        // 눌렀다 떼는 일반 키 한 줄의 바이트.
+        let tap = match self.kind {
+            MacroKind::Custom => 4,
+            MacroKind::Quick if quick_new => 1,
+            MacroKind::Quick => 2,
+        };
+        let legacy = || {
+            rows.iter()
+                .map(|row| match row {
+                    Row::Key(Action::Tap { .. }) => 2,
+                    Row::Key(_) => 1,
+                    Row::Wait(_) => 0,
+                })
+                .sum::<usize>()
+                * self.kind.step_size()
+                // 커스텀 매크로의 이어 쓰기 표도 한 쌍씩 차지한다.
+                + if self.kind == MacroKind::Custom {
+                    (usize::from(resume) + usize::from(continues)) * self.kind.step_size()
+                } else {
+                    0
+                }
+        };
+        let used = if quick_new {
+            if rows.is_empty() && !resume && !continues {
+                0
+            } else {
+                quick::encoded_len(&items_from_rows(rows), continues).unwrap_or_else(|_| legacy())
+            }
+        } else {
+            legacy()
+        };
+        // 새 형식 퀵 매크로는 첫 줄을 넣을 때 머리표 1바이트가 붙는다.
+        let reserved = if quick_new && used == 0 { 1 } else { 0 };
+        let free = size.saturating_sub(used + reserved);
+        RowBudget { rows: rows.len(), max_rows: rows.len() + free / tap, used, size, tap }
     }
 
     fn clear_selection(&mut self) {
@@ -556,9 +711,9 @@ impl MacroTab {
             match split {
                 None => {
                     let held_in =
-                        if self.resume { quick::held_before(&self.buffer.edited, slot) } else { Vec::new() };
+                        if self.resume { quick::held_before_in(&self.buffer.edited, slot, self.slot_size()) } else { Vec::new() };
                     quick::check_held(&items, &held_in, self.continues).map_err(|error| held_error_text(&error))?;
-                    return quick::encode_slot(&items, self.resume, self.continues)
+                    return quick::encode_slot_sized(&items, self.resume, self.continues, self.slot_size())
                         .map_err(|error| encode_error_text(&error));
                 }
                 Some(key) if self.resume || self.continues || items.iter().any(|item| matches!(item, Item::Wait(_))) => {
@@ -637,7 +792,7 @@ impl MacroTab {
         if self.kind != MacroKind::Quick {
             return None;
         }
-        quick::decode_slot_after(self.slot_bytes(slot), &quick::held_before(&self.buffer.edited, slot))
+        quick::decode_slot_after(self.slot_bytes(slot), &quick::held_before_in(&self.buffer.edited, slot, self.slot_size()))
     }
 
     /// 펌웨어가 새 형식을 모를 때만 새 형식 칸을 보기만 한다.
@@ -881,21 +1036,21 @@ impl MacroTab {
             }
             .map_err(|error| error.to_string())
         });
-        // 20칸 배치(2.1.0) 키보드에 예전 12칸 배치의 파일을 열면 새 배치로 바꾼다. 반대는 받지 않는다.
+        // 새 배치(2.1.0) 키보드에 예전 12칸 배치의 파일을 열면 새 배치로 바꾼다. 반대는 받지 않는다.
         let parsed = parsed.and_then(|data| {
-            if self.kind != MacroKind::Custom || data.len() != custom_layout::REGION_SIZE {
+            if data.len() != self.data_len() {
                 return Ok((data, None));
             }
-            let marked = custom_layout::has_v2_marker(&data);
-            if self.custom_layout == custom_layout::V1 && marked {
+            let marked = self.has_new_layout_marker(&data);
+            if !self.on_new_layout() && marked {
                 return Err(tr!(
-                    "펌웨어 2.1.0 의 20칸 배치로 저장한 파일입니다. 이 키보드(12칸 배치)에는 열 수 없습니다.",
-                    "This file was saved in the 20-slot layout of firmware 2.1.0. It cannot be opened for this keyboard (12-slot layout).",
-                    "ファームウェア 2.1.0 の 20 スロット配置で保存したファイルです。このキーボード(12 スロット配置)では開けません。"
+                    "펌웨어 2.1.0 의 새 배치로 저장한 파일입니다. 이 키보드(12칸 배치)에는 열 수 없습니다.",
+                    "This file was saved in the new layout of firmware 2.1.0. It cannot be opened for this keyboard (12-slot layout).",
+                    "ファームウェア 2.1.0 の新しい配置で保存したファイルです。このキーボード(12 スロット配置)では開けません。"
                 ));
             }
-            if self.custom_layout == custom_layout::V2 && !marked && !custom_layout::is_empty(&data, custom_layout::V1) {
-                return custom_layout::convert_v1_to_v2(&data)
+            if self.on_new_layout() && !marked && !self.old_layout_is_empty(&data) {
+                return self.convert_layout(&data)
                     .map(|converted| (converted.data.clone(), Some(converted)))
                     .map_err(|error| error.to_string());
             }
@@ -906,7 +1061,7 @@ impl MacroTab {
                 self.buffer.edited = data;
                 self.reload_rows();
                 if let Some(converted) = converted {
-                    notes.push((conversion_note(&converted), false));
+                    notes.push((conversion_note(self.kind, &converted), false));
                     if !converted.moved.is_empty() {
                         self.key_moves = Some(converted.moved);
                     }
@@ -995,14 +1150,19 @@ impl MacroTab {
         }
         if self.needs_conversion() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    tr!(
+                let warning = match self.kind {
+                    MacroKind::Custom => tr!(
                         "이 키보드의 커스텀 매크로는 예전 배치(12칸 × 168바이트)로 저장돼 있습니다. 펌웨어 2.1.0 은 20칸 × 100바이트로 읽으므로 지금은 매크로가 깨져 보입니다.",
                         "This keyboard's custom macros are stored in the old layout (12 slots × 168 bytes). Firmware 2.1.0 reads 20 slots × 100 bytes, so they look broken now.",
                         "このキーボードのカスタムマクロは旧配置(12 スロット × 168 バイト)で保存されています。ファームウェア 2.1.0 は 20 スロット × 100 バイトで読むため、今は壊れて見えます。"
                     ),
-                );
+                    MacroKind::Quick => tr!(
+                        "이 키보드의 퀵 매크로는 예전 배치(12칸 × 76바이트)로 저장돼 있습니다. 펌웨어 2.1.0 은 16칸 × 56바이트로 읽으므로 지금은 매크로가 깨져 보입니다.",
+                        "This keyboard's quick macros are stored in the old layout (12 slots × 76 bytes). Firmware 2.1.0 reads 16 slots × 56 bytes, so they look broken now.",
+                        "このキーボードのクイックマクロは旧配置(12 スロット × 76 バイト)で保存されています。ファームウェア 2.1.0 は 16 スロット × 56 バイトで読むため、今は壊れて見えます。"
+                    ),
+                };
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
                 if ui
                     .button(tr!("새 배치로 바꾸기", "Convert to the new layout", "新しい配置に変換"))
                     .on_hover_text(tr!(
@@ -1142,28 +1302,20 @@ impl MacroTab {
     /// 12칸의 목록. 단계 수와 바이트 수만 보여 준다.
     fn slot_list(&mut self, ui: &mut egui::Ui, changed: &[usize], notes: &mut Notes) {
         let changed_color = ui.visuals().warn_fg_color;
-        let size = self.slot_size();
         let mut picked = None;
         // 가운데 편집 화면과 같은 단위(줄)로 센다.
-        let summaries: Vec<(usize, usize, bool, bool)> = (0..self.slot_count())
-            .map(|slot| match self.new_format_slot(slot) {
-                Some(decoded) => (
-                    decoded.items.len(),
-                    decoded.used_bytes,
-                    decoded.format == SlotFormat::Continuation,
-                    decoded.continues,
-                ),
-                None => {
-                    let decoded = macros::decode_after(self.kind, self.slot_bytes(slot), &self.held_before(slot));
-                    (macros::actions(&decoded.steps).len(), decoded.used_bytes, decoded.resume, decoded.continues)
-                }
+        let summaries: Vec<(RowBudget, bool, bool)> = (0..self.slot_count())
+            .map(|slot| {
+                let (rows, resume, continues) = self.slot_rows(slot);
+                (self.row_budget(&rows, resume, continues), resume, continues)
             })
             .collect();
-        let any_chain = summaries.iter().any(|&(_, _, resume, continues)| resume || continues);
+        let any_chain = summaries.iter().any(|&(_, resume, continues)| resume || continues);
         // 이어 쓰기 설명을 둘 목록인가. 표시 줄은 표시가 있는 칸 아래에만 둔다. 칸마다 빈 줄을 잡아 두면
         // 목록이 두 배로 길어져 작은 창에서 아래 칸이 잘린다. 표시는 "이어서" 단추를 누를 때만 바뀐다.
         let tag_lines = self.kind == MacroKind::Quick || self.can_chain() || any_chain;
-        for (slot, &(rows, used, resume, continues)) in summaries.iter().enumerate() {
+        for (slot, (budget, resume, continues)) in summaries.iter().enumerate() {
+            let (resume, continues) = (*resume, *continues);
             let mut tags = Vec::new();
             if resume {
                 tags.push(resume_tag());
@@ -1172,16 +1324,12 @@ impl MacroTab {
                 tags.push(continue_tag());
             }
             let title = self.slot_title(slot);
-            let mut text = egui::RichText::new(tr!(
-                "{title:<8} {rows:>3}줄 {used:>3}/{size}",
-                "{title:<8} {rows:>3} rows {used:>3}/{size}",
-                "{title:<8} {rows:>3} 行 {used:>3}/{size}"
-            ))
-            .monospace();
+            let short = budget.short();
+            let mut text = egui::RichText::new(format!("{title:<9} {short}")).monospace();
             if changed.contains(&slot) {
                 text = text.color(changed_color);
             }
-            if ui.selectable_label(self.selected == Some(slot), text).clicked() {
+            if ui.selectable_label(self.selected == Some(slot), text).on_hover_text(budget.detail(self.kind)).clicked() {
                 picked = Some(slot);
             }
             // 이어 쓰기 표시는 칸 아래 줄에 글로 적는다.
@@ -1226,10 +1374,10 @@ impl MacroTab {
     fn read_only_view(&mut self, ui: &mut egui::Ui, slot: usize, decoded: &quick::Slot) {
         ui.horizontal(|ui| {
             ui.strong(self.slot_title(slot));
-            let rows = decoded.items.len();
-            let used = decoded.used_bytes;
-            let size = self.slot_size();
-            ui.label(tr!("{rows}줄 · {used}/{size}바이트", "{rows} rows · {used}/{size} bytes", "{rows} 行 · {used}/{size} バイト"));
+            let rows = rows_from_items(&decoded.items);
+            let budget = self.row_budget(&rows, decoded.format == SlotFormat::Continuation, decoded.continues);
+            let (count, max) = (budget.rows, budget.max_rows);
+            ui.label(tr!("{count}/{max}줄", "{count}/{max} rows", "{count}/{max} 行")).on_hover_text(budget.detail(self.kind));
         });
         ui.label(tr!(
             "키보드에서 녹화한 새 형식입니다. 쉼과 칸 이어 쓰기가 들어 있어 화면에서는 고치지 않습니다.",
@@ -1240,9 +1388,9 @@ impl MacroTab {
             let from = slot;
             let own = slot + 1;
             ui.label(tr!(
-                "{from}번 칸에서 넘쳐 이어 쓴 칸입니다. 이 칸의 키(Macro{own})를 눌러도 재생하지 않습니다.",
-                "This slot continues from slot {from}. Pressing its own key (Macro{own}) does not play it.",
-                "スロット {from} からあふれて続けて書いたスロットです。このスロットのキー(Macro{own})を押しても再生しません。"
+                "{from}번 칸에서 넘쳐 이어 쓴 칸입니다. 이 칸의 키(Qck Macro{own})를 눌러도 재생하지 않습니다.",
+                "This slot continues from slot {from}. Pressing its own key (Qck Macro{own}) does not play it.",
+                "スロット {from} からあふれて続けて書いたスロットです。このスロットのキー(Qck Macro{own})を押しても再生しません。"
             ));
         }
         if decoded.continues {
@@ -1333,33 +1481,16 @@ impl MacroTab {
                 return;
             }
         }
-        let size = self.slot_size();
-        let legacy_used = || {
-            self.rows
-                .iter()
-                .map(|row| match row {
-                    Row::Key(Action::Tap { .. }) => 2,
-                    Row::Key(_) => 1,
-                    Row::Wait(_) => 0,
-                })
-                .sum::<usize>()
-                * self.kind.step_size()
-                // 커스텀 매크로의 이어 쓰기 표도 한 쌍씩 차지한다.
-                + if self.kind == MacroKind::Custom {
-                    (usize::from(self.resume) + usize::from(self.continues)) * self.kind.step_size()
-                } else {
-                    0
-                }
-        };
-        let used = if self.edits_new_format() {
-            quick::encoded_len(&items_from_rows(&self.rows), self.continues).unwrap_or_else(|_| legacy_used())
-        } else {
-            legacy_used()
-        };
+        let budget = self.row_budget(&self.rows, self.resume, self.continues);
         ui.horizontal(|ui| {
             ui.strong(self.slot_title(slot));
-            let rows = self.rows.len();
-            ui.label(tr!("{rows}줄 · {used}/{size}바이트", "{rows} rows · {used}/{size} bytes", "{rows} 行 · {used}/{size} バイト"));
+            let (rows, max, more) = (budget.rows, budget.max_rows, budget.max_rows.saturating_sub(budget.rows));
+            ui.label(tr!(
+                "{rows}/{max}줄 · 눌렀다 떼는 키 {more}줄 더 넣을 수 있음",
+                "{rows}/{max} rows · {more} more press-and-release rows fit",
+                "{rows}/{max} 行 · 押して離すキーをあと {more} 行"
+            ))
+            .on_hover_text(budget.detail(self.kind));
         });
         // 반영하지 못한 이유는 늘 같은 자리(두 줄)에 둔다. 경고가 생기거나 사라져도 아래 단추와 표가 움직이지 않는다.
         let error_text = self.row_error.as_ref().map(|error| {
@@ -1726,6 +1857,7 @@ fn encode_error_text(error: &quick::EncodeError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bm_core::layout::QUICK_MACRO_SIZE;
 
     fn tab(kind: MacroKind) -> MacroTab {
         let mut tab = MacroTab::new(kind);
@@ -1777,6 +1909,36 @@ mod tests {
         // 12칸 배치 키보드에는 표시를 적지 않는다.
         let old = tab_with_layout(custom_layout::V1);
         assert!(!custom_layout::has_v2_marker(&old.upload_data()));
+    }
+
+    #[test]
+    fn a_2_1_0_keyboard_with_old_quick_macros_offers_conversion_to_16_slots() {
+        // 예전 12칸 × 76바이트: 1번 칸은 70키(새 칸 두 개), 2번 칸은 1키.
+        let mut region = vec![0u8; quick_layout::REGION_SIZE];
+        region[0] = quick::HEAD_START;
+        for i in 0..70 {
+            region[1 + i] = 4 + (i % 26) as u8;
+        }
+        region[76..78].copy_from_slice(&[quick::HEAD_START, 7]);
+        let mut tab = MacroTab::new(MacroKind::Quick);
+        tab.set_new_format(true);
+        tab.set_quick_layout(quick_layout::V2);
+        tab.set_device(None, Some(region));
+        assert_eq!((tab.slot_count(), tab.slot_size()), (16, 56));
+        assert!(tab.needs_conversion());
+
+        let mut notes = Vec::new();
+        tab.convert_to_v2(&mut notes);
+        assert!(!tab.needs_conversion());
+        assert_eq!(tab.take_key_moves(), Some(vec![(202, 203), (203, 0)]));
+        assert!(quick_layout::has_v2_marker(&tab.upload_data()));
+        // 2번 매크로는 3번 칸에 있다. 고쳐서 다시 적어도 56바이트 칸이다.
+        assert!(tab.select(2));
+        assert_eq!(labels(&tab), ["D"]);
+        tab.insert_key(5);
+        assert!(tab.row_error.is_none(), "{:?}", tab.row_error);
+        assert_eq!(&tab.slot_bytes(2)[..3], &[quick::HEAD_START, 7, 5]);
+        assert_eq!(tab.slot_bytes(2).len(), 56);
     }
 
     fn tab_with_layout(layout: CustomLayout) -> MacroTab {

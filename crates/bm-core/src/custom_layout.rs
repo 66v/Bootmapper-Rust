@@ -111,6 +111,12 @@ pub enum ConvertError {
     Slot { slot: usize, error: MacroError },
     /// 20칸에 다 들어가지 않는다.
     NoRoom { needed: usize },
+    /// 퀵 매크로: `count` 칸에 다 들어가지 않는다.
+    NoRoomIn { needed: usize, count: usize },
+    /// 퀵 매크로: 예전 형식 칸이 새 칸에 넘치는데, 일반 키를 누름·뗌으로 나눈 단계가 있어 새 형식으로 적을 수 없다.
+    QuickSplitKey { slot: usize },
+    /// 퀵 매크로: 칸을 다시 만들지 못했다.
+    QuickEncode { slot: usize, error: String },
 }
 
 impl fmt::Display for ConvertError {
@@ -125,6 +131,18 @@ impl fmt::Display for ConvertError {
                 "새 배치에는 {}칸이 있는데 매크로를 옮기려면 {needed}칸이 필요합니다. 긴 매크로를 줄인 뒤 다시 하세요",
                 V2.count
             ),
+            ConvertError::NoRoomIn { needed, count } => write!(
+                f,
+                "새 배치에는 {count}칸이 있는데 매크로를 옮기려면 {needed}칸이 필요합니다. 긴 매크로를 줄인 뒤 다시 하세요"
+            ),
+            ConvertError::QuickSplitKey { slot } => write!(
+                f,
+                "Qck Macro{} 은 새 칸(56바이트)에 넘치는데, 일반 키를 누름·뗌으로 나눈 단계가 있어 새 형식으로 옮길 수 없습니다. 줄인 뒤 다시 하세요",
+                slot + 1
+            ),
+            ConvertError::QuickEncode { slot, error } => {
+                write!(f, "Qck Macro{} 을 새 칸으로 옮기지 못했습니다: {error}", slot + 1)
+            }
         }
     }
 }
