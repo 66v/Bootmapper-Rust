@@ -10,7 +10,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use bm_core::bootloader::{self, Bootloader, FlashPlan};
+use bm_core::bootloader::{self, Bootloader, FlashPlan, Page};
 use bm_core::layout::{
     CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
 };
@@ -219,21 +219,54 @@ pub fn run_flash(
     all_pages: bool,
     report: &mut dyn FnMut(Step),
 ) -> OpResult<bool> {
-    let pages = job.plan.pages_to_write(all_pages);
-    let Some(last) = pages.last() else {
-        return Ok(false);
+    run_flash_many(std::slice::from_ref(job), all_pages, report).map(|pages| pages > 0)
+}
+
+/// 여러 계획의 쓸 페이지를 주소 순서로 모은다. 두 계획이 같은 페이지를 쓰면 오류다.
+fn combined_pages(plans: &[&FlashPlan], all_pages: bool) -> OpResult<Vec<Page>> {
+    let mut pages: Vec<Page> = plans.iter().flat_map(|plan| plan.pages_to_write(all_pages)).collect();
+    pages.sort_by_key(|page| page.address);
+    if pages.windows(2).any(|pair| pair[0].address == pair[1].address) {
+        return Err("두 영역이 같은 플래시 페이지를 씁니다. 따로 올리세요.".into());
+    }
+    Ok(pages)
+}
+
+/// 같은 키보드의 여러 플래시 영역(키맵, 듀얼 액션, 커스텀 매크로)을 부트로더에 한 번만 들어가서 쓴다.
+///
+/// 영역마다 따로 올리면 영역 수만큼 키보드가 재시작하고, 한 번에 10~30초씩 기다려야 한다.
+/// 세 영역은 페이지 단위로 나뉘어 있어 페이지가 겹치지 않는다. 겹치면 쓰지 않고 오류를 돌려준다.
+/// 다 쓴 뒤 펌웨어로 돌아와 모든 영역을 다시 읽어 확인한다. 쓴 페이지 수를 돌려준다(0 이면 쓰지 않음).
+pub fn run_flash_many(
+    jobs: &[FlashJob],
+    all_pages: bool,
+    report: &mut dyn FnMut(Step),
+) -> OpResult<usize> {
+    let Some(first) = jobs.first() else {
+        return Ok(0);
     };
+    if jobs.iter().any(|job| job.path != first.path || job.layout != first.layout) {
+        return Err("한 번에 올리는 영역은 모두 같은 키보드의 것이어야 합니다.".into());
+    }
+    let plans: Vec<&FlashPlan> = jobs.iter().map(|job| &job.plan).collect();
+    let pages = combined_pages(&plans, all_pages)?;
+    let Some(last) = pages.last() else {
+        return Ok(0);
+    };
+    let (path, layout) = (&first.path, &first.layout);
     if !bootloaders()?.is_empty() {
         return Err("이미 부트로더 상태인 키보드가 있습니다. 먼저 펌웨어로 되돌리세요.".into());
     }
     let entry = keyboards()?
         .into_iter()
-        .find(|entry| entry.path == job.path)
+        .find(|entry| &entry.path == path)
         .ok_or("키보드를 찾지 못했습니다. 연결을 확인하세요.")?;
     let keyboard = open_keyboard(&entry)?;
     // 계획을 세운 뒤에 키보드의 내용이 바뀌었으면 계획이 맞지 않는다.
-    if read_flash_region(&keyboard, &job.layout, job.region)? != job.current {
-        return Err("계획을 세운 뒤에 키보드의 내용이 바뀌었습니다. 다시 읽은 뒤 올리세요.".into());
+    for job in jobs {
+        if read_flash_region(&keyboard, layout, job.region)? != job.current {
+            return Err("계획을 세운 뒤에 키보드의 내용이 바뀌었습니다. 다시 읽은 뒤 올리세요.".into());
+        }
     }
 
     // 키보드가 응답하기 전에 재시작하면 실패로 돌아온다. 부트로더가 나타나는지로 판단한다.
@@ -245,7 +278,7 @@ pub fn run_flash(
     report(Step::BootloaderAppeared { after: started.elapsed() });
 
     report(Step::Writing { pages: pages.len() });
-    let written = boot.write_pages(&job.layout, &pages, |done, total| {
+    let written = boot.write_pages(layout, &pages, |done, total| {
         report(Step::PageWritten { done, total })
     });
     if let Err(error) = written {
@@ -257,16 +290,22 @@ pub fn run_flash(
 
     report(Step::WaitingForKeyboard);
     let started = Instant::now();
-    let keyboard = wait_for_keyboard(&job.path)?;
+    let keyboard = wait_for_keyboard(path)?;
     report(Step::KeyboardReturned { after: started.elapsed() });
     if let Err(error) = left {
         report(Step::LeaveRequestFailed { reason: error.to_string() });
     }
 
-    if read_flash_region(&keyboard, &job.layout, job.region)? != job.wanted {
-        return Err("썼지만 키보드에서 다시 읽은 내용이 올린 내용과 다릅니다. 다시 올리세요.".into());
+    for job in jobs {
+        if read_flash_region(&keyboard, layout, job.region)? != job.wanted {
+            return Err(format!(
+                "썼지만 키보드에서 다시 읽은 {} 이(가) 올린 내용과 다릅니다. 다시 올리세요.",
+                job.region
+            )
+            .into());
+        }
     }
-    Ok(true)
+    Ok(pages.len())
 }
 
 /// 부트로더 상태인 키보드를 펌웨어로 되돌린다. 플래시에는 쓰지 않는다.
@@ -301,6 +340,37 @@ pub fn quick_macro_differences(current: &[u8], data: &[u8]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `address` 부터 `pages` 페이지짜리 영역에서 `changed` 번째 페이지만 바뀌는 계획.
+    fn plan(address: u32, pages: usize, changed: &[usize]) -> FlashPlan {
+        let size = pages * bootloader::PAGE_SIZE;
+        let current = vec![0u8; size];
+        let mut wanted = current.clone();
+        for &page in changed {
+            wanted[page * bootloader::PAGE_SIZE] = 1;
+        }
+        FlashPlan::new::<HidError>(address, &current, &wanted).unwrap()
+    }
+
+    #[test]
+    fn combined_pages_are_sorted_by_address_across_regions() {
+        // 커스텀 매크로(0x6800) 를 먼저 넣어도 듀얼 액션(0x6580), 키맵(0x6600) 이 앞에 온다.
+        let custom = plan(0x6800, 4, &[2]);
+        let dual = plan(0x6580, 1, &[0]);
+        let keymap = plan(0x6600, 2, &[1]);
+        let pages = combined_pages(&[&custom, &dual, &keymap], false).unwrap();
+        let addresses: Vec<u32> = pages.iter().map(|page| page.address).collect();
+        assert_eq!(addresses, [0x6580, 0x6680, 0x6900]);
+        // 바뀐 것이 없으면 쓸 페이지도 없다.
+        assert!(combined_pages(&[&plan(0x6800, 2, &[])], false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn combined_pages_refuse_two_plans_writing_the_same_page() {
+        let one = plan(0x6600, 1, &[0]);
+        let two = plan(0x6600, 1, &[0]);
+        assert!(combined_pages(&[&one, &two], false).is_err());
+    }
 
     #[test]
     fn quick_macro_differences_are_reported_by_slot() {

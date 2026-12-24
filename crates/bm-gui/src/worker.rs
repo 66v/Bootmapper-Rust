@@ -35,6 +35,9 @@ pub enum Job {
     UploadFlash { path: String, region: Region, data: Vec<u8> },
     /// 퀵 매크로 12칸(칸마다 76바이트)을 올린다.
     UploadQuickMacros { path: String, data: Vec<u8> },
+    /// 고친 탭을 한 번에 올린다. 플래시 영역들은 부트로더에 한 번만 들어가서 쓰고(재시작 한 번),
+    /// 키보드가 돌아오면 퀵 매크로를 쓴다.
+    UploadAll { path: String, flash: Vec<(Region, Vec<u8>)>, quick_macros: Option<Vec<u8>> },
     LeaveBootloader,
 }
 
@@ -54,6 +57,7 @@ impl Job {
                 tr!("듀얼 액션 올리기", "Upload dual actions", "デュアルアクション書き込み")
             }
             Job::UploadQuickMacros { .. } => tr!("퀵 매크로 올리기", "Upload quick macros", "クイックマクロ書き込み"),
+            Job::UploadAll { .. } => tr!("모두 올리기", "Upload all", "すべて書き込み"),
             Job::LeaveBootloader => tr!("펌웨어로 되돌리기", "Back to firmware", "ファームウェアに戻す"),
         }
     }
@@ -257,6 +261,52 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
                 "書き込みました。12 スロットを読み直して確認しました。"
             ))
         }
+        Job::UploadAll { path, flash, quick_macros } => {
+            let mut done: Vec<String> = Vec::new();
+            if !flash.is_empty() {
+                let entry = find(&path)?;
+                let keyboard = bm_ops::open_keyboard(&entry)?;
+                let layout = keyboard.read_layout()?;
+                let mut plans = Vec::new();
+                for (region, data) in &flash {
+                    let plan = FlashJob::prepare(&entry, &keyboard, layout, *region, data)?;
+                    if !plan.is_unchanged() {
+                        plans.push(plan);
+                    }
+                }
+                drop(keyboard);
+                let pages = bm_ops::run_flash_many(&plans, false, &mut |step| {
+                    emit(Event::Progress(describe_step(&step)));
+                })?;
+                if pages > 0 {
+                    let regions = plans.iter().map(|plan| region_name(plan.region)).collect::<Vec<_>>().join(", ");
+                    done.push(tr!(
+                        "{regions}: {pages}페이지를 쓰고 다시 읽어 확인(재시작 1번)",
+                        "{regions}: wrote {pages} page(s) and verified (one restart)",
+                        "{regions}: {pages} ページを書き込み確認 (再起動 1 回)"
+                    ));
+                }
+            }
+            if let Some(data) = quick_macros {
+                emit(Event::Progress(tr!("퀵 매크로를 씁니다.", "Writing quick macros.", "クイックマクロを書き込みます。")));
+                bm_ops::open_keyboard(&find(&path)?)?.write_quick_macros(&data)?;
+                done.push(tr!(
+                    "퀵 매크로: 12칸을 쓰고 다시 읽어 확인",
+                    "Quick macros: wrote 12 slots and verified",
+                    "クイックマクロ: 12 スロットを書き込み確認"
+                ));
+            }
+            emit(Event::Loaded(Box::new(load(&path)?)));
+            if done.is_empty() {
+                return Ok(tr!(
+                    "키보드에 있는 내용과 이미 같습니다. 쓰지 않았습니다.",
+                    "Already the same as on the keyboard. Nothing was written.",
+                    "キーボードの内容と同じです。書き込みませんでした。"
+                ));
+            }
+            let summary = done.join(" · ");
+            Ok(tr!("모두 올렸습니다. {summary}", "Uploaded all. {summary}", "すべて書き込みました。{summary}"))
+        }
         Job::LeaveBootloader => {
             emit(Event::Progress(tr!(
                 "키보드가 다시 켜지기를 기다립니다.",
@@ -266,6 +316,15 @@ fn run(job: Job, emit: &dyn Fn(Event)) -> OpResult<String> {
             bm_ops::leave_bootloader()?;
             Ok(tr!("펌웨어로 돌아왔습니다.", "Back in firmware.", "ファームウェアに戻りました。"))
         }
+    }
+}
+
+/// 플래시 영역의 화면 이름.
+pub fn region_name(region: Region) -> String {
+    match region {
+        Region::Keymap => tr!("키맵", "Keymap", "キーマップ"),
+        Region::DualAction => tr!("듀얼 액션", "Dual actions", "デュアルアクション"),
+        Region::CustomMacro => tr!("커스텀 매크로", "Custom macros", "カスタムマクロ"),
     }
 }
 

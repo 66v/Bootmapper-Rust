@@ -86,7 +86,7 @@ impl KeymapTab {
         self.changed_cells() > 0
     }
 
-    fn changed_cells(&self) -> usize {
+    pub fn changed_cells(&self) -> usize {
         self.device.iter().zip(&self.edited).filter(|(old, new)| old != new).count()
     }
 

@@ -102,6 +102,16 @@ impl DualTab {
         self.buffer.has_edits()
     }
 
+    /// 바뀐 쌍의 수. ("모두 올리기" 확인 창에 쓴다)
+    pub fn changed_pairs(&self) -> usize {
+        self.buffer.changed_chunks(2).len()
+    }
+
+    /// 올릴 내용. (`upload_job` 과 같다)
+    pub fn upload_data(&self) -> Vec<u8> {
+        self.pairs().to_vec()
+    }
+
     /// 파일에 들어가는 48바이트.
     fn pairs(&self) -> &[u8] {
         &self.buffer.edited[..DUAL_ACTION_FILE_SIZE]

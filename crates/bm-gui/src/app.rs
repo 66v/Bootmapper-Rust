@@ -60,6 +60,8 @@ pub struct App {
     settings_error: Option<String>,
     /// 열려 있는 이름 붙이기 창.
     rename: Option<RenameDialog>,
+    /// "모두 키보드에 올리기" 확인 창을 띄우고 있는가.
+    confirming_upload_all: bool,
 }
 
 impl App {
@@ -115,6 +117,7 @@ impl App {
             settings,
             settings_error: settings_error.clone(),
             rename: None,
+            confirming_upload_all: false,
         };
         if let Some(error) = settings_error {
             app.say(error, true);
@@ -167,6 +170,48 @@ impl App {
         if self.status.len() > STATUS_LINES {
             self.status.remove(0);
         }
+    }
+
+    /// "모두 키보드에 올리기"에 들어갈 탭마다의 바뀐 내용. 확인 창에 한 줄씩 보인다. 고친 탭이 없으면 비어 있다.
+    fn upload_all_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let slots = |changed: Vec<usize>| changed.iter().map(|slot| (slot + 1).to_string()).collect::<Vec<_>>().join(", ");
+        let cells = self.keymap.changed_cells();
+        if cells > 0 {
+            lines.push(tr!("키맵: {cells}칸", "Keymap: {cells} key(s)", "キーマップ: {cells} キー"));
+        }
+        let pairs = self.dual.changed_pairs();
+        if pairs > 0 {
+            lines.push(tr!("듀얼 액션: {pairs}쌍", "Dual actions: {pairs} pair(s)", "デュアルアクション: {pairs} ペア"));
+        }
+        let custom = self.custom_macros.changed_slots();
+        if !custom.is_empty() {
+            let list = slots(custom);
+            lines.push(tr!("커스텀 매크로: {list}번 칸", "Custom macros: slot {list}", "カスタムマクロ: スロット {list}"));
+        }
+        let quick = self.quick_macros.changed_slots();
+        if !quick.is_empty() {
+            let list = slots(quick);
+            lines.push(tr!("퀵 매크로: {list}번 칸", "Quick macros: slot {list}", "クイックマクロ: スロット {list}"));
+        }
+        lines
+    }
+
+    /// 고친 탭을 모두 올리는 일. 플래시 영역은 주소 순서와 상관없이 한 번에 쓴다(`bm_ops::run_flash_many`).
+    fn upload_all_job(&self, path: &str) -> Job {
+        let mut flash = Vec::new();
+        if self.keymap.changed_cells() > 0 {
+            flash.push((Region::Keymap, self.keymap.edited().to_vec()));
+        }
+        if self.dual.changed_pairs() > 0 {
+            flash.push((Region::DualAction, self.dual.upload_data()));
+        }
+        if !self.custom_macros.changed_slots().is_empty() {
+            flash.push((Region::CustomMacro, self.custom_macros.upload_data()));
+        }
+        let quick_macros =
+            (!self.quick_macros.changed_slots().is_empty()).then(|| self.quick_macros.upload_data());
+        Job::UploadAll { path: path.to_string(), flash, quick_macros }
     }
 
     /// 키보드에 올리지 않은 고친 내용이 어느 탭에든 있는가.
@@ -304,6 +349,14 @@ impl App {
                 tab.upload_job(&path)
             }
         };
+        // `BM_GUI_DEMO_UPLOAD_ALL` 이면 올리지 않고 "모두 올리기" 확인 창을 띄운다. (`screenshot` 모듈 참고)
+        if let Some(also_dual) = crate::screenshot::demo_upload_all() {
+            if let Some((pair, compound, alone)) = also_dual {
+                self.dual.demo_edit(pair, compound, alone);
+            }
+            self.confirming_upload_all = true;
+            return;
+        }
         if demo.upload {
             self.worker.submit(job);
         }
@@ -323,20 +376,33 @@ impl App {
             let labels: Vec<String> = self.devices.iter().map(|row| self.row_label(row)).collect();
             let mut picked = None;
             let mut rename_clicked = false;
+            // 창이 좁으면 키보드 목록을 줄여 오른쪽 끝의 언어 고르기까지 한 줄에 들어가게 한다.
+            // 나머지 위젯이 차지하는 폭은 약 830 이다(900 폭 창에서 한국어·영어로 재어 맞춤).
+            let combo_width = (ui.available_width() - 830.0).clamp(70.0, 250.0);
             ui.add_enabled_ui(!busy, |ui| {
-                let combo = egui::ComboBox::from_id_salt("device").selected_text(current).width(250.0).show_ui(
-                    ui,
-                    |ui| {
-                        for (number, (row, label)) in self.devices.iter().zip(&labels).enumerate() {
-                            let is_selected = self.selected.as_ref() == Some(&row.path);
-                            let text = format!("{number}: {label}");
-                            let item = ui.selectable_label(is_selected, text).on_hover_text(&row.firmware);
-                            if item.clicked() && !is_selected {
-                                picked = Some(row.path.clone());
-                            }
-                        }
-                    },
-                );
+                // ComboBox 의 width 는 최소 폭이라, 그 폭의 칸 안에 두어야 긴 이름이 잘린다.
+                let height = ui.spacing().interact_size.y;
+                let combo = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(combo_width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            egui::ComboBox::from_id_salt("device").selected_text(current).width(combo_width).truncate().show_ui(
+                                ui,
+                                |ui| {
+                                    for (number, (row, label)) in self.devices.iter().zip(&labels).enumerate() {
+                                        let is_selected = self.selected.as_ref() == Some(&row.path);
+                                        let text = format!("{number}: {label}");
+                                        let item = ui.selectable_label(is_selected, text).on_hover_text(&row.firmware);
+                                        if item.clicked() && !is_selected {
+                                            picked = Some(row.path.clone());
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    .inner;
                 if let Some(firmware) = current_firmware {
                     combo.response.on_hover_text(firmware);
                 }
@@ -370,6 +436,33 @@ impl App {
             ui.selectable_value(&mut self.tab, Tab::DualAction, tr!("듀얼 액션", "Dual action", "Dual action"));
             ui.selectable_value(&mut self.tab, Tab::CustomMacro, tr!("커스텀 매크로", "Custom macro", "Custom macro"));
             ui.selectable_value(&mut self.tab, Tab::QuickMacro, tr!("퀵 매크로", "Quick macro", "Quick macro"));
+
+            // 고친 탭을 한 번에 올린다. 키맵·듀얼 액션·커스텀 매크로는 키보드가 한 번만 재시작한다.
+            ui.separator();
+            let tabs = self.upload_all_lines().len();
+            let has_error = self.custom_macros.has_error() || self.quick_macros.has_error();
+            let upload_all = egui::Button::new(tr!(
+                "모두 올리기 ({tabs})",
+                "Upload all ({tabs})",
+                "すべて書き込む ({tabs})"
+            ));
+            let response = ui.add_enabled(tabs > 0 && !has_error && !busy && self.loaded.is_some(), upload_all);
+            let response = if has_error {
+                response.on_disabled_hover_text(tr!(
+                    "매크로 탭에 형식에 맞지 않는 내용이 있습니다. 고친 뒤 올리세요.",
+                    "A macro tab has content that does not fit the format. Fix it first.",
+                    "マクロのタブに形式に合わない内容があります。直してから書き込んでください。"
+                ))
+            } else {
+                response.on_hover_text(tr!(
+                    "고친 탭을 모두 한 번에 올립니다(괄호 안은 고친 탭의 수). 키맵·듀얼 액션·커스텀 매크로를 함께 쓰므로 키보드는 한 번만 다시 켜집니다.",
+                    "Uploads every edited tab at once (the number is how many tabs are edited). Keymap, dual actions and custom macros are written together, so the keyboard restarts only once.",
+                    "編集したタブをまとめて書き込みます(括弧内は編集したタブの数)。キーマップ・デュアルアクション・カスタムマクロを一緒に書くので、キーボードの再起動は 1 回だけです。"
+                ))
+            };
+            if response.clicked() {
+                self.confirming_upload_all = true;
+            }
 
             if busy {
                 ui.separator();
@@ -511,6 +604,44 @@ impl eframe::App for App {
                     self.select(path);
                 }
                 Some(false) => self.pending_switch = None,
+                None => {}
+            }
+        }
+
+        if self.confirming_upload_all {
+            let mut lines = self.upload_all_lines();
+            let restarts = self.keymap.changed_cells() > 0
+                || self.dual.changed_pairs() > 0
+                || !self.custom_macros.changed_slots().is_empty();
+            if restarts {
+                lines.push(common::flash_warning());
+                lines.push(tr!(
+                    "키맵·듀얼 액션·커스텀 매크로는 한 번에 쓰므로 키보드는 한 번만 다시 켜집니다. 퀵 매크로는 그 뒤에 씁니다.",
+                    "Keymap, dual actions and custom macros are written together, so the keyboard restarts only once. Quick macros are written after that.",
+                    "キーマップ・デュアルアクション・カスタムマクロは一緒に書くので、キーボードの再起動は 1 回だけです。クイックマクロはその後に書きます。"
+                ));
+            } else {
+                lines.push(tr!(
+                    "퀵 매크로만 씁니다. 키보드가 꺼지지는 않습니다.",
+                    "Only quick macros are written. The keyboard does not restart.",
+                    "クイックマクロだけを書き込みます。キーボードは再起動しません。"
+                ));
+            }
+            let title = tr!(
+                "고친 탭을 모두 키보드에 올릴까요?",
+                "Upload all edited tabs to the keyboard?",
+                "編集したタブをすべてキーボードに書き込みますか?"
+            );
+            let accept = tr!("모두 올리기", "Upload all", "すべて書き込む");
+            match common::confirm(ui, "confirm-upload-all", &title, &lines, &accept) {
+                Some(true) => {
+                    self.confirming_upload_all = false;
+                    if let Some(path) = self.loaded.as_ref().map(|loaded| loaded.path.clone()) {
+                        let job = self.upload_all_job(&path);
+                        self.worker.submit(job);
+                    }
+                }
+                Some(false) => self.confirming_upload_all = false,
                 None => {}
             }
         }

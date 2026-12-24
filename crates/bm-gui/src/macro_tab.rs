@@ -309,6 +309,21 @@ impl MacroTab {
         self.buffer.has_edits() || self.row_error.is_some()
     }
 
+    /// 바뀐 칸의 번호(0부터). ("모두 올리기" 확인 창에 쓴다)
+    pub fn changed_slots(&self) -> Vec<usize> {
+        self.buffer.changed_chunks(self.slot_size())
+    }
+
+    /// 형식에 맞지 않는 내용이 있어 올릴 수 없는가.
+    pub fn has_error(&self) -> bool {
+        self.row_error.is_some()
+    }
+
+    /// 올릴 내용. (`upload_job` 과 같다)
+    pub fn upload_data(&self) -> Vec<u8> {
+        self.buffer.edited.clone()
+    }
+
     /// 고른 칸의 바이트를 풀어 `rows` 에 담는다.
     fn reload_rows(&mut self) {
         (self.rows, self.resume, self.continues) = match self.selected {
