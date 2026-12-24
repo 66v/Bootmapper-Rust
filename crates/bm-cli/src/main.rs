@@ -28,6 +28,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bm_core::bootloader::Bootloader;
+use bm_core::custom_layout::{self, CustomLayout};
 use bm_core::device_info::{DeviceInfo, FirmwareKind, Rgb, RECOVERY_COUNT_MAX};
 use bm_core::keys;
 use bm_core::layout::{
@@ -498,6 +499,8 @@ fn hex_line(bytes: &[u8]) -> String {
 struct Loaded {
     layout: BoardLayout,
     data: Vec<u8>,
+    /// 커스텀 매크로의 칸 배치. 키보드는 펌웨어 버전, 파일은 20칸 배치 표시로 정한다(`custom_layout`).
+    macro_layout: CustomLayout,
     /// 퀵 매크로에서, 원본에 실제로 있던 한 칸의 크기(48 또는 76).
     quick_slot_size: usize,
 }
@@ -505,6 +508,7 @@ struct Loaded {
 fn load_from_device(options: &Options, kind: Kind) -> AnyResult<Loaded> {
     let keyboard = open_keyboard(options.selection)?;
     let layout = keyboard.read_layout()?;
+    let macro_layout = CustomLayout::for_firmware(keyboard.read_info()?.version);
     let mut quick_slot_size = QUICK_MACRO_SIZE;
 
     let data = match kind {
@@ -527,7 +531,7 @@ fn load_from_device(options: &Options, kind: Kind) -> AnyResult<Loaded> {
             table
         }
     };
-    Ok(Loaded { layout, data, quick_slot_size })
+    Ok(Loaded { layout, data, macro_layout, quick_slot_size })
 }
 
 fn extension(path: &str) -> String {
@@ -559,16 +563,21 @@ fn load_from_file(path: &str, kind: Kind, layout: BoardLayout) -> AnyResult<Load
         }
         (_, other) => return Err(wrong_extension(kind, other)),
     };
-    Ok(Loaded { layout, data, quick_slot_size })
+    let macro_layout = if kind == Kind::Macro && custom_layout::has_v2_marker(&data) {
+        custom_layout::V2
+    } else {
+        custom_layout::V1
+    };
+    Ok(Loaded { layout, data, macro_layout, quick_slot_size })
 }
 
 const LAYER_NAMES: [&str; LAYERS] = ["Normal", "FN", "FN2", "FN3"];
 
-/// 매크로 종류별 해석 방법, 한 칸의 크기, 화면에 쓸 이름.
-fn macro_shape(kind: Kind) -> (MacroKind, usize, &'static str) {
+/// 매크로 종류별 해석 방법, 한 칸의 크기, 칸 수, 화면에 쓸 이름.
+fn macro_shape(kind: Kind, macro_layout: CustomLayout) -> (MacroKind, usize, usize, &'static str) {
     match kind {
-        Kind::Macro => (MacroKind::Custom, CUSTOM_MACRO_SIZE, "CST Mac"),
-        _ => (MacroKind::Quick, QUICK_MACRO_SIZE, "Macro"),
+        Kind::Macro => (MacroKind::Custom, macro_layout.size, macro_layout.count, "CST Mac"),
+        _ => (MacroKind::Quick, QUICK_MACRO_SIZE, QUICK_MACRO_COUNT, "Macro"),
     }
 }
 
@@ -586,8 +595,8 @@ fn read(options: &Options, kind: Kind) -> AnyResult<()> {
             }
         }
         Kind::Macro | Kind::QuickMacro => {
-            let (macro_kind, slot_size, title) = macro_shape(kind);
-            for (index, slot) in loaded.data.chunks(slot_size).enumerate() {
+            let (macro_kind, slot_size, count, title) = macro_shape(kind, loaded.macro_layout);
+            for (index, slot) in loaded.data.chunks(slot_size).take(count).enumerate() {
                 let used = macros::decode(macro_kind, slot).used_bytes;
                 println!("{title}{:<2} ({used:3}/{slot_size}): {}", index + 1, hex_line(&slot[..used]));
             }
@@ -621,7 +630,10 @@ fn print_loaded(kind: Kind, loaded: &Loaded, show_keys: bool) {
                     loaded.quick_slot_size
                 );
             }
-            print_macros(kind, &loaded.data, show_keys);
+            if kind == Kind::Macro && loaded.macro_layout == custom_layout::V2 {
+                println!("커스텀 매크로 20칸 배치(펌웨어 2.1.0)입니다.");
+            }
+            print_macros(kind, &loaded.data, show_keys, loaded.macro_layout);
         }
     }
 }
@@ -672,14 +684,14 @@ fn print_dual_action(table: &[u8]) {
     println!("쓰는 칸 {used}/{DUAL_ACTION_COUNT}");
 }
 
-fn print_macros(kind: Kind, data: &[u8], show_keys: bool) {
-    let (macro_kind, slot_size, title) = macro_shape(kind);
-    for (index, slot) in data.chunks(slot_size).enumerate() {
+fn print_macros(kind: Kind, data: &[u8], show_keys: bool, macro_layout: CustomLayout) {
+    let (macro_kind, slot_size, count, title) = macro_shape(kind, macro_layout);
+    for (index, slot) in data.chunks(slot_size).take(count).enumerate() {
         // 커스텀 매크로의 칸 이어 쓰기(펌웨어 2.0.0)도 앞 칸에서 눌린 채 넘어온 키를 셈에 넣는다.
         let decoded = if kind == Kind::QuickMacro {
             macros::decode(macro_kind, slot)
         } else {
-            macros::decode_after(macro_kind, slot, &macros::custom_held_before(data, index))
+            macros::decode_after(macro_kind, slot, &macros::custom_held_before_in(data, index, slot_size))
         };
         // 펌웨어 2.0.0 에서 녹화한 새 형식 퀵 매크로.
         // 앞 칸에서 눌린 채 넘어온 조합 키를 셈에 넣어야 이어 쓴 칸의 뗌을 누름으로 잘못 읽지 않는다.
@@ -842,8 +854,12 @@ fn compare(options: &Options, kind: Kind, path: &str) -> AnyResult<()> {
     println!("결과  : {}바이트가 다릅니다.", differences.len());
     // 매크로는 입력 내용이 드러나지 않도록 다른 칸의 번호만 보여 준다.
     if kind == Kind::Macro {
-        let mut slots: Vec<usize> =
-            differences.iter().map(|offset| offset / CUSTOM_MACRO_SIZE + 1).collect();
+        let shape = device.macro_layout;
+        let mut slots: Vec<usize> = differences
+            .iter()
+            .filter(|&&offset| offset < shape.count * shape.size)
+            .map(|offset| offset / shape.size + 1)
+            .collect();
         slots.dedup();
         println!("  다른 칸 {slots:?}");
     } else {
@@ -1169,8 +1185,45 @@ fn bootloader_leave() -> AnyResult<()> {
     list()
 }
 
+/// 커스텀 매크로 파일을 키보드의 칸 배치에 맞춘다.
+///
+/// - 20칸 배치(펌웨어 2.1.0) 키보드에 예전 12칸 배치 파일이면 새 배치로 바꾼다. 그러다 매크로 키의 자리가 바뀌면
+///   키맵도 함께 바꿔야 하므로 여기서는 올리지 않고 화면 프로그램의 "새 배치로 바꾸기"를 쓰라고 알린다.
+/// - 20칸 배치 키보드에 올릴 때는 표시(`custom_layout::V2_MARKER`)를 적는다.
+/// - 12칸 배치 키보드에 20칸 배치 파일은 받지 않는다.
+fn macro_file_for(file: &Loaded, keyboard_layout: CustomLayout) -> AnyResult<Vec<u8>> {
+    match (keyboard_layout == custom_layout::V2, file.macro_layout == custom_layout::V2) {
+        (false, true) => Err("펌웨어 2.1.0 의 20칸 배치로 저장한 파일입니다. 이 키보드(12칸 배치)에는 올릴 수 없습니다.".into()),
+        (false, false) => Ok(file.data.clone()),
+        (true, true) => Ok(file.data.clone()),
+        (true, false) => {
+            if custom_layout::is_empty(&file.data, custom_layout::V1) {
+                let mut data = file.data.clone();
+                custom_layout::put_v2_marker(&mut data);
+                return Ok(data);
+            }
+            let converted = custom_layout::convert_v1_to_v2(&file.data)?;
+            if !converted.moved.is_empty() {
+                let moved: Vec<String> = converted
+                    .moved
+                    .iter()
+                    .map(|&(from, to)| format!("{} → {}", keys::label(from), if to == 0 { "-".to_string() } else { keys::label(to) }))
+                    .collect();
+                return Err(format!(
+                    "예전 12칸 배치의 파일입니다. 20칸 배치로 바꾸면 매크로 키의 자리가 바뀌어({}) 키맵도 함께 바꿔야 합니다. \
+                     화면 프로그램(bootmapper.exe)에서 이 파일을 열고 \"모두 올리기\"로 키맵과 함께 올리세요.",
+                    moved.join(", ")
+                )
+                .into());
+            }
+            println!("예전 12칸 배치의 파일을 20칸 배치로 바꿔 올립니다. 매크로 키의 자리는 그대로입니다.");
+            Ok(converted.data)
+        }
+    }
+}
+
 /// 지금 내용과 새 내용이 어디가 다른지 한 줄로 알려 준다. 매크로의 내용은 보여 주지 않는다.
-fn describe_difference(kind: Kind, current: &[u8], wanted: &[u8]) -> String {
+fn describe_difference(kind: Kind, current: &[u8], wanted: &[u8], macro_layout: CustomLayout) -> String {
     let numbers = |size: usize| -> Vec<String> {
         current
             .chunks(size)
@@ -1186,7 +1239,9 @@ fn describe_difference(kind: Kind, current: &[u8], wanted: &[u8]) -> String {
             format!("바뀌는 키: {cells}칸")
         }
         Kind::Macro => {
-            let slots = numbers(CUSTOM_MACRO_SIZE);
+            let slots: Vec<String> = numbers(macro_layout.size).into_iter().filter(|slot| {
+                slot.parse::<usize>().is_ok_and(|number| number <= macro_layout.count)
+            }).collect();
             format!("바뀌는 커스텀 매크로: {}", if slots.is_empty() { "없음".into() } else { slots.join(", ") })
         }
         _ => {
@@ -1207,10 +1262,14 @@ fn upload_flash(options: &Options, kind: Kind, path: &str) -> AnyResult<()> {
     let layout = keyboard.read_layout()?;
 
     // 파일은 기판에 맞는 주소와 길이일 때만 읽힌다.
-    let file = load_from_file(path, kind, layout)?;
+    let mut file = load_from_file(path, kind, layout)?;
+    let macro_layout = CustomLayout::for_firmware(keyboard.read_info()?.version);
+    if kind == Kind::Macro {
+        file.data = macro_file_for(&file, macro_layout)?;
+    }
     let job = FlashJob::prepare(&entry, &keyboard, layout, region, &file.data)?;
     drop(keyboard);
-    println!("{}", describe_difference(kind, &job.current, &job.wanted));
+    println!("{}", describe_difference(kind, &job.current, &job.wanted, macro_layout));
     println!("바뀌는 페이지: {}/{}", job.plan.changed.len(), job.plan.pages.len());
 
     if job.is_unchanged() && !options.all_pages {

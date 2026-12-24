@@ -31,7 +31,7 @@ pub enum KeyKind {
     Extended,
     /// 176. Shift 와 함께 누르면 `~`, 아니면 Esc.
     EscTilde,
-    /// 189–200. 커스텀 매크로 1–12번을 재생하는 키. 값은 0부터 센 매크로 번호.
+    /// 189–200 은 커스텀 매크로 1–12번, 177–184 는 13–20번(펌웨어 2.1.0)을 재생하는 키. 값은 0부터 센 매크로 번호.
     CustomMacro(u8),
     /// 201–212. 퀵 매크로 1–12번을 재생하는 키. 값은 0부터 센 매크로 번호.
     QuickMacro(u8),
@@ -77,6 +77,8 @@ const NAMES: &[(u8, &str)] = &[
     (151, "F19"), (152, "F20"), (153, "F21"), (154, "F22"), (155, "F23"), (156, "F24"),
     (157, "Pad ,"), (158, "Pad = (AS/400)"),
     (176, "~ ESC"),
+    (177, "CST Mac13"), (178, "CST Mac14"), (179, "CST Mac15"), (180, "CST Mac16"),
+    (181, "CST Mac17"), (182, "CST Mac18"), (183, "CST Mac19"), (184, "CST Mac20"),
     (189, "CST Mac1"), (190, "CST Mac2"), (191, "CST Mac3"), (192, "CST Mac4"),
     (193, "CST Mac5"), (194, "CST Mac6"), (195, "CST Mac7"), (196, "CST Mac8"),
     (197, "CST Mac9"), (198, "CST Mac10"), (199, "CST Mac11"), (200, "CST Mac12"),
@@ -146,6 +148,7 @@ pub fn kind(index: u8) -> KeyKind {
         113..=138 => KeyKind::Multimedia,
         141..=158 => KeyKind::Extended,
         176 => KeyKind::EscTilde,
+        177..=184 => KeyKind::CustomMacro(12 + (index - 177)),
         189..=200 => KeyKind::CustomMacro(index - 189),
         201..=212 => KeyKind::QuickMacro(index - 201),
         214..=237 => KeyKind::DualAction(index - 214),

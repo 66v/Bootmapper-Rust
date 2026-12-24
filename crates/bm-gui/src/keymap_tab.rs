@@ -41,6 +41,8 @@ pub struct KeymapTab {
     filter: String,
     /// 올리기 전에 확인을 묻는 창이 떠 있는가.
     confirming: bool,
+    /// 펌웨어가 커스텀 매크로 13–20번(CST Mac13–20, 2.1.0)을 아는가. 모르면 목록에 보이지 않는다.
+    more_macros: bool,
 }
 
 impl KeymapTab {
@@ -53,6 +55,16 @@ impl KeymapTab {
         }
         self.device = keymap;
         self.layout = layout;
+    }
+
+    /// 펌웨어가 커스텀 매크로 13–20번을 아는지 알려 준다. (`custom_layout::V2_FIRMWARE`)
+    pub fn set_more_macros(&mut self, on: bool) {
+        self.more_macros = on;
+    }
+
+    /// 커스텀 매크로를 새 배치로 바꾸면서 자리가 바뀐 매크로 키를 고친 키맵에 적용한다. 바꾼 칸의 수를 돌려준다.
+    pub fn remap_macro_keys(&mut self, moved: &[(u8, u8)]) -> usize {
+        bm_core::custom_layout::remap_keys(&mut self.edited, moved)
     }
 
     /// 화면에서 고친 키맵.
@@ -334,7 +346,10 @@ impl KeymapTab {
         debug_assert!(self.selected.is_none_or(|cell| cell < layout.layer_size()));
         let enabled = self.selected.is_some();
         let none_label = tr!("없음 (칸 비우기)", "None (clear the key)", "なし (キーを空にする)");
-        let picked = picker::show(ui, &mut self.filter, enabled, |_| true, Some(&none_label));
+        // CST Mac13–20(177–184)은 펌웨어 2.1.0 부터 있다. 그 전 펌웨어에서는 아무 일도 하지 않는 키라 보이지 않게 한다.
+        let more_macros = self.more_macros;
+        let allow = move |index: u8| more_macros || !(177..=184).contains(&index);
+        let picked = picker::show(ui, &mut self.filter, enabled, allow, Some(&none_label));
         if let (Some(index), Some(cell)) = (picked, self.selected) {
             self.edited[layer_start + cell] = index;
         }

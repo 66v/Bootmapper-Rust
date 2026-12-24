@@ -1,5 +1,6 @@
 //! 창 전체. 위에 키보드 고르는 줄, 가운데에 탭, 아래에 진행 상황이 있다.
 
+use bm_core::custom_layout::{self, CustomLayout};
 use bm_core::macros::MacroKind;
 use bm_core::savefile::Region;
 use eframe::egui;
@@ -272,8 +273,11 @@ impl App {
             Event::Loaded(loaded) => {
                 if self.selected.as_ref() == Some(&loaded.path) {
                     self.options.set_info(&loaded.info);
+                    let macro_layout = CustomLayout::for_firmware(loaded.info.version);
+                    self.keymap.set_more_macros(macro_layout == custom_layout::V2);
                     self.keymap.set_device(loaded.layout, loaded.keymap.clone());
                     self.dual.set_device(loaded.layout, loaded.dual_action.clone());
+                    self.custom_macros.set_custom_layout(macro_layout);
                     self.custom_macros.set_device(loaded.layout, loaded.custom_macros.clone());
                     self.custom_macros.set_new_format(loaded.info.has_custom_macro_chain());
                     self.quick_macros.set_new_format(loaded.info.has_quick_macro_v2());
@@ -585,6 +589,18 @@ impl eframe::App for App {
         });
         for job in jobs {
             self.worker.submit(job);
+        }
+        // 커스텀 매크로를 새 배치(2.1.0)로 바꾸며 자리가 바뀐 매크로 키를 키맵에도 적용한다.
+        if let Some(moved) = self.custom_macros.take_key_moves() {
+            let cells = self.keymap.remap_macro_keys(&moved);
+            notes.push((
+                tr!(
+                    "키맵에서 매크로 키 {cells}칸을 새 자리에 맞게 바꿨습니다. 키보드에는 아직 쓰지 않았습니다.",
+                    "Changed {cells} macro key(s) in the keymap to match the new slots. Nothing has been written yet.",
+                    "キーマップのマクロキー {cells} 個を新しいスロットに合わせて変えました。まだ書き込んでいません。"
+                ),
+                false,
+            ));
         }
         for (text, is_error) in notes {
             self.say(text, is_error);

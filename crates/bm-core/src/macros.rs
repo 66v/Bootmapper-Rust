@@ -617,9 +617,14 @@ pub fn steps_from_actions(actions: &[Action]) -> Vec<MacroStep> {
     steps
 }
 
-/// 커스텀 매크로 12칸 가운데 칸 이어 쓰기(펌웨어 2.0.0)를 쓰는 칸이 있는가.
+/// 커스텀 매크로 12칸 가운데 칸 이어 쓰기(펌웨어 2.0.0)를 쓰는 칸이 있는가. (2.0.x 배치, 칸 168바이트)
 pub fn uses_custom_chain(data: &[u8]) -> bool {
-    data.chunks(crate::layout::CUSTOM_MACRO_SIZE).any(|slot| {
+    uses_custom_chain_in(data, crate::layout::CUSTOM_MACRO_SIZE)
+}
+
+/// `uses_custom_chain` 과 같지만 칸 크기를 준다. (2.1.0 배치는 100바이트, `custom_layout`)
+pub fn uses_custom_chain_in(data: &[u8], slot_size: usize) -> bool {
+    data.chunks(slot_size).any(|slot| {
         let decoded = decode(MacroKind::Custom, slot);
         decoded.resume || decoded.continues
     })
@@ -629,7 +634,11 @@ pub fn uses_custom_chain(data: &[u8]) -> bool {
 ///
 /// 이어지는 칸들을 거슬러 올라가 시작 칸을 찾고, 거기서부터 차례로 풀어서 구한다. 중간에 이어지지 않으면 빈 목록이다.
 pub fn custom_held_before(data: &[u8], slot: usize) -> Vec<u8> {
-    let size = crate::layout::CUSTOM_MACRO_SIZE;
+    custom_held_before_in(data, slot, crate::layout::CUSTOM_MACRO_SIZE)
+}
+
+/// `custom_held_before` 와 같지만 칸 크기를 준다. (2.1.0 배치는 100바이트, `custom_layout`)
+pub fn custom_held_before_in(data: &[u8], slot: usize, size: usize) -> Vec<u8> {
     let bytes = |index: usize| data.get(index * size..(index + 1) * size);
     let mut start = slot;
     while start > 0 && bytes(start).is_some_and(|slot| slot.first() == Some(&crate::quick::HEAD_CONTINUE)) {

@@ -5,6 +5,7 @@
 //! 실제 통신은 `bm-hid` 가 `transport::FeatureTransport` 를 구현해서 맡는다.
 
 pub mod bootloader;
+pub mod custom_layout;
 pub mod device_info;
 pub mod intel_hex;
 pub mod keyboard;

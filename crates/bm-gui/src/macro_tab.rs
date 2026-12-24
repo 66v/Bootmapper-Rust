@@ -22,9 +22,10 @@
 //! 조합 키(Ctrl·Shift·Alt·GUI)는 거의 언제나 누른 채 다른 키를 친다. 그래서 눌렀다 떼는 조합 키 줄의
 //! 동작 칸을 누르면 누름 줄과 뗌 줄 두 줄로 나눈다.
 
+use bm_core::custom_layout::{self, CustomLayout};
 use bm_core::keys::{self, KeyKind};
 use bm_core::layout::{
-    BoardLayout, CUSTOM_MACRO_COUNT, CUSTOM_MACRO_SIZE, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
+    BoardLayout, QUICK_MACRO_COUNT, QUICK_MACRO_SIZE,
 };
 use bm_core::macros::{self, Action, MacroKind, DELAY_MAX};
 use bm_core::quick::{self, Item, SlotFormat};
@@ -76,6 +77,11 @@ pub struct MacroTab {
     text: String,
     filter: String,
     confirming: bool,
+    /// 커스텀 매크로의 칸 배치. 펌웨어 2.1.0 부터 20칸 × 100바이트다(`custom_layout`). 퀵 매크로는 쓰지 않는다.
+    custom_layout: CustomLayout,
+    /// 예전 배치의 매크로를 새 배치로 바꿨을 때 자리가 바뀐 매크로 키 (예전 키, 새 키).
+    /// 화면(App)이 꺼내서 키맵에도 적용한다(`take_key_moves`).
+    key_moves: Option<Vec<(u8, u8)>>,
 }
 
 fn action_key(action: &Action) -> u8 {
@@ -202,6 +208,45 @@ fn next_action(action: Action) -> Action {
     }
 }
 
+/// 예전 배치를 새 배치로 바꾼 결과를 알리는 글.
+fn conversion_note(converted: &custom_layout::Converted) -> String {
+    let long: Vec<String> = converted
+        .slots_used
+        .iter()
+        .filter(|&&(_, _, used)| used > 1)
+        .map(|&(old, _, used)| format!("CST Mac{} ({used})", old + 1))
+        .collect();
+    let moved: Vec<String> = converted
+        .moved
+        .iter()
+        .map(|&(from, to)| {
+            if to == 0 {
+                format!("{} → -", keys::label(from))
+            } else {
+                format!("{} → {}", keys::label(from), keys::label(to))
+            }
+        })
+        .collect();
+    let mut text = tr!(
+        "커스텀 매크로를 20칸 배치로 바꿨습니다. 키보드에는 아직 쓰지 않았습니다.",
+        "Converted the custom macros to the 20-slot layout. Nothing has been written to the keyboard yet.",
+        "カスタムマクロを 20 スロット配置に変換しました。キーボードにはまだ書き込んでいません。"
+    );
+    if !long.is_empty() {
+        let list = long.join(", ");
+        text.push_str(&tr!(" 여러 칸을 쓰는 매크로: {list}.", " Macros using several slots: {list}.", " 複数スロットを使うマクロ: {list}。"));
+    }
+    if !moved.is_empty() {
+        let list = moved.join(", ");
+        text.push_str(&tr!(
+            " 키맵의 매크로 키도 바꿉니다: {list}. \"모두 올리기\"로 함께 올리세요.",
+            " Macro keys in the keymap change too: {list}. Upload both with \"Upload all\".",
+            " キーマップのマクロキーも変えます: {list}。「すべて書き込む」で一緒に書き込んでください。"
+        ));
+    }
+    text
+}
+
 impl MacroTab {
     pub fn new(kind: MacroKind) -> Self {
         MacroTab {
@@ -220,21 +265,91 @@ impl MacroTab {
             text: String::new(),
             filter: String::new(),
             confirming: false,
+            custom_layout: custom_layout::V1,
+            key_moves: None,
         }
     }
 
     fn slot_size(&self) -> usize {
         match self.kind {
-            MacroKind::Custom => CUSTOM_MACRO_SIZE,
+            MacroKind::Custom => self.custom_layout.size,
             MacroKind::Quick => QUICK_MACRO_SIZE,
         }
     }
 
     fn slot_count(&self) -> usize {
         match self.kind {
-            MacroKind::Custom => CUSTOM_MACRO_COUNT,
+            MacroKind::Custom => self.custom_layout.count,
             MacroKind::Quick => QUICK_MACRO_COUNT,
         }
+    }
+
+    /// 버퍼 전체의 길이. 커스텀 매크로는 칸 배치와 상관없이 영역 전체(2016바이트)다.
+    fn data_len(&self) -> usize {
+        match self.kind {
+            MacroKind::Custom => custom_layout::REGION_SIZE,
+            MacroKind::Quick => QUICK_MACRO_SIZE * QUICK_MACRO_COUNT,
+        }
+    }
+
+    /// 커스텀 매크로의 칸 배치를 정한다. 펌웨어 버전으로 고른다(`CustomLayout::for_firmware`).
+    pub fn set_custom_layout(&mut self, layout: CustomLayout) {
+        if self.custom_layout != layout {
+            self.custom_layout = layout;
+            self.selected = None;
+            self.rows.clear();
+            self.row_error = None;
+        }
+    }
+
+    /// 예전 배치를 바꾸면서 자리가 바뀐 매크로 키를 꺼낸다. 화면이 키맵에 적용한다.
+    pub fn take_key_moves(&mut self) -> Option<Vec<(u8, u8)>> {
+        self.key_moves.take()
+    }
+
+    /// 펌웨어는 20칸 배치(2.1.0)인데, 고치는 내용이 아직 예전 12칸 배치인가.
+    ///
+    /// 2.0.x 키보드에 2.1.0 을 올리면 매크로 영역은 지워지지 않고 예전 배치로 남는다. 이 프로그램이 20칸 배치로
+    /// 올릴 때 적는 표시가 없고 매크로가 있으면 예전 배치로 본다.
+    fn needs_conversion(&self) -> bool {
+        self.kind == MacroKind::Custom
+            && self.custom_layout == custom_layout::V2
+            && self.buffer.edited.len() == custom_layout::REGION_SIZE
+            && !custom_layout::has_v2_marker(&self.buffer.edited)
+            && !custom_layout::is_empty(&self.buffer.edited, custom_layout::V1)
+    }
+
+    /// 예전 12칸 배치를 20칸 배치로 바꿔 고친 내용으로 둔다. 키보드에는 아직 쓰지 않는다.
+    fn convert_to_v2(&mut self, notes: &mut Notes) {
+        match custom_layout::convert_v1_to_v2(&self.buffer.edited) {
+            Ok(converted) => {
+                notes.push((conversion_note(&converted), false));
+                self.buffer.edited = converted.data;
+                self.selected = None;
+                self.rows.clear();
+                self.row_error = None;
+                if !converted.moved.is_empty() {
+                    self.key_moves = Some(converted.moved);
+                }
+            }
+            Err(error) => notes.push((
+                tr!(
+                    "새 배치로 바꾸지 못했습니다: {error}",
+                    "Could not convert to the new layout: {error}",
+                    "新しい配置に変換できませんでした: {error}"
+                ),
+                true,
+            )),
+        }
+    }
+
+    /// 키보드에 올릴 바이트. 20칸 배치면 표시를 적는다(`custom_layout::V2_MARKER`).
+    fn data_for_upload(&self) -> Vec<u8> {
+        let mut data = self.buffer.edited.clone();
+        if self.kind == MacroKind::Custom && self.custom_layout == custom_layout::V2 {
+            custom_layout::put_v2_marker(&mut data);
+        }
+        data
     }
 
     /// 키맵에서 이 칸을 부르는 키의 이름.
@@ -276,7 +391,7 @@ impl MacroTab {
     /// `slot` 번 칸이 앞 칸에서 이어지는 칸일 때, 앞 칸들에서 눌린 채 넘어오는 키.
     fn held_before(&self, slot: usize) -> Vec<u8> {
         match self.kind {
-            MacroKind::Custom => macros::custom_held_before(&self.buffer.edited, slot),
+            MacroKind::Custom => macros::custom_held_before_in(&self.buffer.edited, slot, self.slot_size()),
             MacroKind::Quick => quick::held_before(&self.buffer.edited, slot),
         }
     }
@@ -296,7 +411,7 @@ impl MacroTab {
     pub fn set_device(&mut self, layout: Option<BoardLayout>, data: Option<Vec<u8>>) {
         self.layout = layout;
         self.buffer.set_device(data.unwrap_or_default());
-        if self.buffer.edited.len() != self.slot_size() * self.slot_count() {
+        if self.buffer.edited.len() != self.data_len() {
             self.selected = None;
             self.rows.clear();
             self.row_error = None;
@@ -311,7 +426,8 @@ impl MacroTab {
 
     /// 바뀐 칸의 번호(0부터). ("모두 올리기" 확인 창에 쓴다)
     pub fn changed_slots(&self) -> Vec<usize> {
-        self.buffer.changed_chunks(self.slot_size())
+        let count = self.slot_count();
+        self.buffer.changed_chunks(self.slot_size()).into_iter().filter(|&slot| slot < count).collect()
     }
 
     /// 형식에 맞지 않는 내용이 있어 올릴 수 없는가.
@@ -321,7 +437,7 @@ impl MacroTab {
 
     /// 올릴 내용. (`upload_job` 과 같다)
     pub fn upload_data(&self) -> Vec<u8> {
-        self.buffer.edited.clone()
+        self.data_for_upload()
     }
 
     /// 고른 칸의 바이트를 풀어 `rows` 에 담는다.
@@ -670,7 +786,7 @@ impl MacroTab {
 
     /// 개발용. 칸 하나를 고르고 글자들로 채운다. (`screenshot` 모듈 참고)
     pub fn demo_text(&mut self, slot: usize, text: &str) {
-        if slot < self.slot_count() && self.buffer.edited.len() == self.slot_size() * self.slot_count() {
+        if slot < self.slot_count() && self.buffer.edited.len() == self.data_len() {
             self.select(slot);
             self.rows.clear();
             self.resume = false;
@@ -730,7 +846,7 @@ impl MacroTab {
     }
 
     pub fn upload_job(&self, path: &str) -> Job {
-        let data = self.buffer.edited.clone();
+        let data = self.data_for_upload();
         match self.kind {
             MacroKind::Custom => {
                 Job::UploadFlash { path: path.to_string(), region: Region::CustomMacro, data }
@@ -765,10 +881,36 @@ impl MacroTab {
             }
             .map_err(|error| error.to_string())
         });
+        // 20칸 배치(2.1.0) 키보드에 예전 12칸 배치의 파일을 열면 새 배치로 바꾼다. 반대는 받지 않는다.
+        let parsed = parsed.and_then(|data| {
+            if self.kind != MacroKind::Custom || data.len() != custom_layout::REGION_SIZE {
+                return Ok((data, None));
+            }
+            let marked = custom_layout::has_v2_marker(&data);
+            if self.custom_layout == custom_layout::V1 && marked {
+                return Err(tr!(
+                    "펌웨어 2.1.0 의 20칸 배치로 저장한 파일입니다. 이 키보드(12칸 배치)에는 열 수 없습니다.",
+                    "This file was saved in the 20-slot layout of firmware 2.1.0. It cannot be opened for this keyboard (12-slot layout).",
+                    "ファームウェア 2.1.0 の 20 スロット配置で保存したファイルです。このキーボード(12 スロット配置)では開けません。"
+                ));
+            }
+            if self.custom_layout == custom_layout::V2 && !marked && !custom_layout::is_empty(&data, custom_layout::V1) {
+                return custom_layout::convert_v1_to_v2(&data)
+                    .map(|converted| (converted.data.clone(), Some(converted)))
+                    .map_err(|error| error.to_string());
+            }
+            Ok((data, None))
+        });
         match parsed {
-            Ok(data) if data.len() == self.buffer.edited.len() => {
+            Ok((data, converted)) if data.len() == self.buffer.edited.len() => {
                 self.buffer.edited = data;
                 self.reload_rows();
+                if let Some(converted) = converted {
+                    notes.push((conversion_note(&converted), false));
+                    if !converted.moved.is_empty() {
+                        self.key_moves = Some(converted.moved);
+                    }
+                }
                 notes.push((
                     tr!(
                         "{name} 을(를) 열었습니다. 키보드에는 아직 쓰지 않았습니다.",
@@ -842,7 +984,7 @@ impl MacroTab {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, loaded: &Loaded, busy: bool, jobs: &mut Vec<Job>, notes: &mut Notes) {
-        if self.buffer.edited.len() != self.slot_size() * self.slot_count() {
+        if self.buffer.edited.len() != self.data_len() {
             let what = self.what();
             ui.label(tr!(
                 "이 펌웨어의 {what} 은(는) 아직 다루지 못합니다.",
@@ -851,7 +993,31 @@ impl MacroTab {
             ));
             return;
         }
-        let changed = self.buffer.changed_chunks(self.slot_size());
+        if self.needs_conversion() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    tr!(
+                        "이 키보드의 커스텀 매크로는 예전 배치(12칸 × 168바이트)로 저장돼 있습니다. 펌웨어 2.1.0 은 20칸 × 100바이트로 읽으므로 지금은 매크로가 깨져 보입니다.",
+                        "This keyboard's custom macros are stored in the old layout (12 slots × 168 bytes). Firmware 2.1.0 reads 20 slots × 100 bytes, so they look broken now.",
+                        "このキーボードのカスタムマクロは旧配置(12 スロット × 168 バイト)で保存されています。ファームウェア 2.1.0 は 20 スロット × 100 バイトで読むため、今は壊れて見えます。"
+                    ),
+                );
+                if ui
+                    .button(tr!("새 배치로 바꾸기", "Convert to the new layout", "新しい配置に変換"))
+                    .on_hover_text(tr!(
+                        "매크로를 20칸 배치로 다시 적습니다. 100바이트가 넘는 매크로는 다음 칸으로 이어지고, 그 때문에 자리가 바뀐 매크로 키는 키맵에서도 바꿉니다. 키보드에는 아직 쓰지 않습니다. 바꾼 뒤 \"모두 올리기\"로 키맵과 함께 올리세요.",
+                        "Rewrites the macros in the 20-slot layout. A macro longer than 100 bytes continues in the next slot, and macro keys that move because of it are changed in the keymap too. Nothing is written yet; upload with \"Upload all\" afterwards so the keymap goes too.",
+                        "マクロを 20 スロット配置で書き直します。100 バイトを超えるマクロは次のスロットに続き、そのため位置が変わるマクロキーはキーマップでも変えます。まだ書き込みません。変換後に「すべて書き込む」でキーマップと一緒に書き込んでください。"
+                    ))
+                    .clicked()
+                {
+                    self.convert_to_v2(notes);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let changed = self.changed_slots();
         let can_upload = !changed.is_empty() && self.row_error.is_none() && !busy;
 
         ui.horizontal(|ui| {
@@ -1563,8 +1729,60 @@ mod tests {
 
     fn tab(kind: MacroKind) -> MacroTab {
         let mut tab = MacroTab::new(kind);
-        let size = tab.slot_size() * tab.slot_count();
+        let size = tab.data_len();
         tab.set_device(None, Some(vec![0; size]));
+        tab
+    }
+
+    /// 예전 12칸 배치의 영역. 1번 칸은 30키(두 칸 필요), 2번 칸은 2키.
+    fn old_layout_region() -> Vec<u8> {
+        let mut region = vec![0u8; custom_layout::REGION_SIZE];
+        let long: Vec<macros::MacroStep> = (0..30u8)
+            .flat_map(|i| [macros::MacroStep::press(4 + i % 26), macros::MacroStep::release(4 + i % 26)])
+            .collect();
+        let short = [macros::MacroStep::press(7), macros::MacroStep::release(7)];
+        let v1 = custom_layout::V1;
+        region[..v1.size].copy_from_slice(&macros::encode(MacroKind::Custom, &long, v1.size).unwrap());
+        region[v1.size..2 * v1.size].copy_from_slice(&macros::encode(MacroKind::Custom, &short, v1.size).unwrap());
+        region
+    }
+
+    #[test]
+    fn a_2_1_0_keyboard_with_old_layout_macros_offers_conversion() {
+        let mut tab = MacroTab::new(MacroKind::Custom);
+        tab.set_custom_layout(custom_layout::V2);
+        tab.set_device(None, Some(old_layout_region()));
+        assert_eq!(tab.slot_count(), 20);
+        assert!(tab.needs_conversion());
+
+        let mut notes = Vec::new();
+        tab.convert_to_v2(&mut notes);
+        assert!(!tab.needs_conversion());
+        assert_eq!(tab.take_key_moves(), Some(vec![(190, 191), (191, 0)]));
+        assert!(notes.iter().all(|(_, is_error)| !is_error));
+        assert!(custom_layout::has_v2_marker(&tab.upload_data()));
+        assert!(tab.changed_slots().iter().all(|&slot| slot < 20));
+        // 2번 매크로는 3번 칸(CST Mac3)에 있다.
+        assert!(tab.select(2));
+        assert_eq!(labels(&tab), ["D"]);
+    }
+
+    #[test]
+    fn a_2_1_0_keyboard_with_no_macros_needs_no_conversion_but_uploads_the_marker() {
+        let mut tab = MacroTab::new(MacroKind::Custom);
+        tab.set_custom_layout(custom_layout::V2);
+        tab.set_device(None, Some(vec![0xFF; custom_layout::REGION_SIZE]));
+        assert!(!tab.needs_conversion());
+        assert!(custom_layout::has_v2_marker(&tab.upload_data()));
+        // 12칸 배치 키보드에는 표시를 적지 않는다.
+        let old = tab_with_layout(custom_layout::V1);
+        assert!(!custom_layout::has_v2_marker(&old.upload_data()));
+    }
+
+    fn tab_with_layout(layout: CustomLayout) -> MacroTab {
+        let mut tab = MacroTab::new(MacroKind::Custom);
+        tab.set_custom_layout(layout);
+        tab.set_device(None, Some(vec![0; custom_layout::REGION_SIZE]));
         tab
     }
 
@@ -1582,7 +1800,7 @@ mod tests {
     fn selecting_a_slot_does_not_touch_its_bytes() {
         let mut tab = MacroTab::new(MacroKind::Custom);
         // 끝 표시 뒤에 예전 내용이 남아 있는 칸. 고르기만 해서는 그대로여야 한다.
-        let mut data = vec![0u8; CUSTOM_MACRO_SIZE * CUSTOM_MACRO_COUNT];
+        let mut data = vec![0u8; bm_core::layout::CUSTOM_MACRO_SIZE * bm_core::layout::CUSTOM_MACRO_COUNT];
         data[..6].copy_from_slice(&[4, 0x80, 4, 0, 0, 0]);
         data[40] = 0x55;
         tab.set_device(None, Some(data.clone()));
