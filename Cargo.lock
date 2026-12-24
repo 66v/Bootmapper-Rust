@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "bm-cli"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "bm-core",
  "bm-hid",
@@ -135,14 +135,14 @@ dependencies = [
 
 [[package]]
 name = "bm-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "bm-gui"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "bm-core",
  "bm-hid",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "bm-hid"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "bm-core",
  "windows-sys 0.59.0",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "bm-ops"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "bm-core",
  "bm-hid",

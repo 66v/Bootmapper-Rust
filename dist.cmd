@@ -42,7 +42,18 @@ rem Call it by full path: GNU tar from Git for Windows may come first on PATH,
 rem and it reads "D:\..." as a remote host name.
 "%SystemRoot%\System32\tar.exe" -a -c -f "%OUT%.zip" -C "%ROOT%dist" "%NAME%" || exit /b 1
 
+rem Also put the two programs straight under dist\, replacing the earlier ones,
+rem so that one shortcut to dist\bootmapper.exe always starts the latest build.
+rem A running program cannot be replaced, so stop with a hint in that case.
+for %%f in (bootmapper.exe bm.exe) do (
+    copy /y "%OUT%\%%f" "%ROOT%dist\" >nul || (
+        echo Could not replace dist\%%f. Close the program and run dist.cmd again.
+        exit /b 1
+    )
+)
+
 echo.
 echo Release %VERSION%:
 echo   %OUT%\
 echo   %OUT%.zip
+echo   %ROOT%dist\bootmapper.exe, bm.exe  (latest, for shortcuts)

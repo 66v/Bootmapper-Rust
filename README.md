@@ -43,9 +43,12 @@ target\release\bm.exe list
 
 ```
 dist.cmd
-dist\bootmapper-1.0.2-windows-x64\
-dist\bootmapper-1.0.2-windows-x64.zip
+dist\bootmapper-1.0.3-windows-x64\
+dist\bootmapper-1.0.3-windows-x64.zip
+dist\bootmapper.exe, dist\bm.exe
 ```
+
+실행 파일 두 개는 `dist` 바로 아래에도 덮어써서 복사합니다. 바로 가기를 `dist\bootmapper.exe` 로 하나만 만들어 두면 버전이 올라가도 경로를 고칠 필요 없이 늘 최신 빌드가 실행됩니다. 그 프로그램이 실행 중이면 덮어쓸 수 없으므로, 끄고 `dist.cmd` 를 다시 실행하라고 알리고 멈춥니다.
 
 버전은 `Cargo.toml`의 `[workspace.package]`에 한 곳만 적습니다. 화면 프로그램은 오른쪽 아래 구석에, 명령줄 도구는 `bm version`으로 그 값을 보여 줍니다. 릴리스할 때는 다음 순서를 따릅니다.
 
