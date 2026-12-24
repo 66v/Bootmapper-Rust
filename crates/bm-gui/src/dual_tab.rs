@@ -284,7 +284,7 @@ impl DualTab {
     fn save_file(&self, layout: &BoardLayout, notes: &mut Notes) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(tr!("듀얼 액션 파일", "Dual action file", "デュアルアクションファイル"), &["hex"])
-            .set_file_name("dualaction.hex")
+            .set_file_name(common::suggested_file_name("dualaction", "hex"))
             .save_file()
         else {
             return;

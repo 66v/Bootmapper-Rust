@@ -127,7 +127,7 @@ impl KeymapTab {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(tr!("키맵 파일 (.hex)", "Keymap file (.hex)", "キーマップファイル (.hex)"), &["hex"])
             .add_filter(tr!("키맵 파일 (.json)", "Keymap file (.json)", "キーマップファイル (.json)"), &["json"])
-            .set_file_name("keymap.hex")
+            .set_file_name(common::suggested_file_name("keymap", "hex"))
             .save_file()
         else {
             return;

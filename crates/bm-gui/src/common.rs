@@ -22,6 +22,47 @@ pub fn extension(path: &Path) -> String {
     path.extension().and_then(|text| text.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// 저장 창에 처음 넣어 둘 파일 이름. `keymap_20261224_153012.hex` 처럼 설정 이름, 날짜, 시각을 붙인다.
+/// 예전 Bootmapper 처럼 이름을 짓지 않고 바로 저장해도 파일끼리 겹치지 않게 하려는 것이다.
+pub fn suggested_file_name(kind: &str, extension: &str) -> String {
+    let (year, month, day, hour, minute, second) = local_now();
+    format!("{kind}_{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}.{extension}")
+}
+
+/// PC 의 지금 현지 시각 (년, 월, 일, 시, 분, 초).
+#[cfg(windows)]
+fn local_now() -> (u16, u16, u16, u16, u16, u16) {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime 은 넘긴 구조체를 채우기만 한다.
+    let time = unsafe {
+        let mut time = std::mem::zeroed();
+        GetLocalTime(&mut time);
+        time
+    };
+    (time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond)
+}
+
+/// Windows 가 아니면 현지 시간대를 알 수 없어 UTC 로 적는다.
+#[cfg(not(windows))]
+fn local_now() -> (u16, u16, u16, u16, u16, u16) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // 1970-01-01 부터 센 날 수를 그레고리력 날짜로 바꾼다. (Howard Hinnant 의 civil_from_days)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year as u16, month as u16, day as u16, (rest / 3600) as u16, (rest % 3600 / 60) as u16, (rest % 60) as u16)
+}
+
 pub fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -83,5 +124,24 @@ pub fn confirm(ui: &egui::Ui, id: &'static str, title: &str, lines: &[String], a
         Some(false)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggested_file_name_has_the_kind_date_and_time() {
+        let name = suggested_file_name("keymap", "hex");
+        // keymap_YYYYMMDD_HHMMSS.hex
+        let (stem, extension) = name.rsplit_once('.').unwrap();
+        assert_eq!(extension, "hex");
+        let parts: Vec<&str> = stem.split('_').collect();
+        assert_eq!(parts.len(), 3, "{name}");
+        assert_eq!(parts[0], "keymap");
+        assert!(parts[1].len() == 8 && parts[1].bytes().all(|b| b.is_ascii_digit()), "{name}");
+        assert!(parts[2].len() == 6 && parts[2].bytes().all(|b| b.is_ascii_digit()), "{name}");
+        assert!(parts[1].starts_with("20"), "{name}");
     }
 }

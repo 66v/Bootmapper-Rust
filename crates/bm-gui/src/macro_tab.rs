@@ -167,6 +167,33 @@ fn release_text() -> &'static str {
 }
 
 /// 동작 칸을 눌렀을 때 바뀌는 다음 동작. 눌렀다 뗌 → 누름 → 뗌 → 눌렀다 뗌. 키와 쉬는 시간은 그대로다.
+/// 조합 키 `key` 의 누름 줄(`from_press` 가 참) 또는 뗌 줄 `row` 의 짝을 찾는다.
+/// 같은 키가 그 사이에 다시 눌렸다 떼였으면 그 쌍은 건너뛴다.
+fn find_partner(rows: &[Row], row: usize, key: u8, from_press: bool) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut check = |index: usize| -> bool {
+        let (same, opposite) = match rows[index] {
+            Row::Key(Action::Press { key: other, .. }) if other == key => (from_press, !from_press),
+            Row::Key(Action::Release { key: other, .. }) if other == key => (!from_press, from_press),
+            _ => (false, false),
+        };
+        if same {
+            depth += 1;
+        } else if opposite {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        }
+        false
+    };
+    if from_press {
+        (row + 1..rows.len()).find(|&index| check(index))
+    } else {
+        (0..row).rev().find(|&index| check(index))
+    }
+}
+
 fn next_action(action: Action) -> Action {
     match action {
         Action::Tap { key, delay } => Action::Press { key, delay },
@@ -495,25 +522,63 @@ impl MacroTab {
         self.insert(vec![Action::Tap { key, delay: 0 }]);
     }
 
-    /// 그 줄의 동작을 다음 것으로 바꾼다. (`next_action`). 쉼 줄은 바꾸지 않는다.
+    /// 그 줄의 동작을 바꾼다. 쉼 줄은 바꾸지 않는다.
     ///
-    /// 눌렀다 떼는 조합 키 줄은 누름으로 바꾸고 바로 아래에 같은 키의 뗌 줄을 넣는다. 쉬는 시간은 뗌 쪽에
-    /// 남는다. 누름 줄을 골라 두므로, 이어서 고르는 키는 누름과 뗌 사이에 들어간다.
+    /// - 조합 키(Ctrl·Shift·Alt·GUI)는 나누기와 합치기만 한다. 눌렀다 떼는 줄은 누름으로 바꾸고 바로 아래에
+    ///   같은 키의 뗌 줄을 넣는다. 쉬는 시간은 뗌 쪽에 남는다. 누름 줄을 골라 두므로, 이어서 고르는 키는
+    ///   누름과 뗌 사이에 들어간다. 나뉜 누름이나 뗌 줄을 누르면 짝과 다시 한 줄로 합친다(`merge_modifier`).
+    ///   누름 하나만 다시 나누거나 뗌으로 바꾸면 짝이 맞지 않는 줄이 생기기 때문이다.
+    /// - 다른 키는 `next_action` 순서(누름 → 뗌 → 눌렀다 뗌)로 바꾼다.
     fn cycle_action(&mut self, row: usize) {
         let Some(Row::Key(action)) = self.rows.get_mut(row) else {
             return;
         };
-        if let Action::Tap { key, delay } = *action {
-            if is_modifier(key) {
+        match *action {
+            Action::Tap { key, delay } if is_modifier(key) => {
                 *action = Action::Press { key, delay: 0 };
                 self.rows.insert(row + 1, Row::Key(Action::Release { key, delay }));
                 self.select_only(row);
-                self.commit();
-                return;
+            }
+            Action::Press { key, .. } | Action::Release { key, .. } if is_modifier(key) => {
+                let merged = self.merge_modifier(row);
+                self.select_only(merged);
+            }
+            _ => *action = next_action(*action),
+        }
+        self.commit();
+    }
+
+    /// 조합 키의 누름 줄이나 뗌 줄을 짝과 합쳐 눌렀다 떼는 한 줄로 만들고, 그 줄의 번호를 돌려준다.
+    ///
+    /// 합친 줄은 누름이 있던 자리에 두고, 쉬는 시간은 뗌 쪽의 것을 쓴다(나눌 때 뗌 쪽으로 옮겼으므로).
+    /// 사이에 있던 키는 그대로 합친 줄 뒤에 남는다. 짝을 찾지 못하면 그 줄만 눌렀다 떼는 줄로 바꾼다.
+    fn merge_modifier(&mut self, row: usize) -> usize {
+        let Some(&Row::Key(action)) = self.rows.get(row) else {
+            return row;
+        };
+        let (press, release) = match action {
+            Action::Press { key, .. } => (Some(row), find_partner(&self.rows, row, key, true)),
+            Action::Release { key, .. } => (find_partner(&self.rows, row, key, false), Some(row)),
+            Action::Tap { .. } => return row,
+        };
+        let key = action_key(&action);
+        let delay = |index: Option<usize>| match index.and_then(|index| self.rows.get(index)) {
+            Some(Row::Key(Action::Press { delay, .. } | Action::Release { delay, .. })) => *delay,
+            _ => 0,
+        };
+        match (press, release) {
+            (Some(press), Some(release)) => {
+                let delay = delay(Some(release));
+                self.rows[press] = Row::Key(Action::Tap { key, delay });
+                self.rows.remove(release);
+                press
+            }
+            _ => {
+                let delay = delay(Some(row));
+                self.rows[row] = Row::Key(Action::Tap { key, delay });
+                row
             }
         }
-        *action = next_action(*action);
-        self.commit();
     }
 
     /// 글자들을 키 입력으로 바꿔 넣는다. 바꿀 수 없는 글자가 있으면 이유를 돌려준다.
@@ -612,6 +677,12 @@ impl MacroTab {
 
     /// 개발용. `BM_GUI_DEMO_ROWS` 에 적은 줄들(1부터)을 고른다. (`screenshot` 모듈 참고)
     pub fn demo_select_rows(&mut self) {
+        // `BM_GUI_DEMO_CYCLE` 에 적은 줄(1부터)의 동작 칸을 한 번 누른 것처럼 한다. 조합 키를 나누거나 합친 모습을 찍을 때.
+        if let Some(row) = std::env::var("BM_GUI_DEMO_CYCLE").ok().and_then(|text| text.trim().parse::<usize>().ok()) {
+            if row >= 1 && row <= self.rows.len() {
+                self.cycle_action(row - 1);
+            }
+        }
         let Ok(text) = std::env::var("BM_GUI_DEMO_ROWS") else {
             return;
         };
@@ -709,12 +780,12 @@ impl MacroTab {
 
     fn save_file(&self, notes: &mut Notes) {
         let (filter_name, extension, default_name) = match self.kind {
-            MacroKind::Custom => (tr!("커스텀 매크로 파일", "Custom macro file", "カスタムマクロファイル"), "hex", "macro.hex"),
-            MacroKind::Quick => (tr!("퀵 매크로 파일", "Quick macro file", "クイックマクロファイル"), "json", "quick_macro.json"),
+            MacroKind::Custom => (tr!("커스텀 매크로 파일", "Custom macro file", "カスタムマクロファイル"), "hex", "macro"),
+            MacroKind::Quick => (tr!("퀵 매크로 파일", "Quick macro file", "クイックマクロファイル"), "json", "quick_macro"),
         };
         let Some(path) = rfd::FileDialog::new()
             .add_filter(filter_name, &[extension])
-            .set_file_name(default_name)
+            .set_file_name(common::suggested_file_name(default_name, extension))
             .save_file()
         else {
             return;
@@ -1213,16 +1284,16 @@ impl MacroTab {
             // 사용법은 비어 있을 때도 같은 글을 둔다. 글이 바뀌어 줄 수가 달라지면 표가 움직인다.
             {
                 ui.weak(tr!(
-                    "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 동작 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다. 조합 키는 누름과 뗌 두 줄로 나뉩니다.",
-                    "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the action cell to cycle Press, Release, and press-and-release. A modifier splits into a Press row and a Release row.",
-                    "行を押すと選びます。Shift で範囲、Ctrl で 1 行ずつ追加します。動作のセルを押すと、押す → 離す → 押して離す の順に変わります。修飾キーは押す行と離す行の 2 行に分かれます。"
+                    "줄을 누르면 고릅니다. Shift 는 범위, Ctrl 은 하나씩 더 고릅니다. 동작 칸을 누르면 누름, 뗌, 눌렀다 뗌 순서로 바뀝니다. 조합 키는 누름과 뗌 두 줄로 나뉘고, 나뉜 줄을 다시 누르면 한 줄로 합쳐집니다.",
+                    "Click a row to select it; Shift selects a range, Ctrl adds rows one by one. Click the action cell to cycle Press, Release, and press-and-release. A modifier splits into a Press row and a Release row; clicking either merges them back.",
+                    "行を押すと選びます。Shift で範囲、Ctrl で 1 行ずつ追加します。動作のセルを押すと、押す → 離す → 押して離す の順に変わります。修飾キーは押す行と離す行の 2 行に分かれ、分かれた行をもう一度押すと 1 行に戻ります。"
                 ));
             }
             let grid = egui::Grid::new("macro-rows-grid")
                 .num_columns(5)
                 .spacing([16.0, 4.0])
                 .with_row_color(move |row, _| row_colors.get(row).copied().flatten());
-            grid.show(ui, |ui| {
+            let grid_area = grid.show(ui, |ui| {
                 if has_header {
                     ui.label("");
                     ui.label("");
@@ -1288,7 +1359,16 @@ impl MacroTab {
                     bounds = bounds.union(name.rect);
                     // 눌렀다 뗌은 글자 없이 비워 두지만, 같은 자리를 눌러 바꿀 수 있다.
                     // 테두리는 마우스를 올렸을 때만 보인다. 누름과 뗌은 그 키의 막대 색으로 쓴다.
-                    let mut text = egui::RichText::new(action_kind(action));
+                    // 조합 키의 눌렀다 뗌 칸은 비어 보이면 누를 수 있다는 것을 모르므로 흐린 글로 알린다.
+                    let mut text = match *action {
+                        Action::Tap { key, .. } if is_modifier(key) => egui::RichText::new(tr!(
+                            "클릭 시 분리",
+                            "Click to split",
+                            "クリックで分割"
+                        ))
+                        .weak(),
+                        _ => egui::RichText::new(action_kind(action)),
+                    };
                     if let Some(color) = map.edge_colors[index] {
                         text = text.color(color).strong();
                     }
@@ -1300,6 +1380,11 @@ impl MacroTab {
                             "누르면 누름과 뗌 두 줄로 나뉩니다. 사이에 넣을 키를 이어서 고르세요",
                             "Click to split into a Press row and a Release row, then pick the keys to go between them",
                             "押すと 押す行と離す行の 2 行に分かれます。間に入れるキーを続けて選んでください"
+                        ),
+                        Action::Press { key, .. } | Action::Release { key, .. } if is_modifier(key) => tr!(
+                            "누르면 짝인 누름 줄과 뗌 줄을 다시 눌렀다 떼는 한 줄로 합칩니다",
+                            "Click to merge this Press/Release pair back into one press-and-release row",
+                            "押すと 対になる押す行と離す行を、押して離す 1 行に戻します"
                         ),
                         _ => tr!(
                             "누르면 누름 → 뗌 → 눌렀다 뗌 순서로 바뀝니다",
@@ -1333,6 +1418,16 @@ impl MacroTab {
                     ui.end_row();
                 }
             });
+            // 고른 줄에는 테두리를 두른다. 눌림 구간의 바탕색과 겹쳐도 골랐는지 알아볼 수 있게.
+            // 가로는 줄 바탕색이 칠해지는 표의 폭에 맞춘다.
+            let outline = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
+            let columns = grid_area.response.rect.x_range();
+            for &index in &self.selection {
+                if let Some(rect) = new_rects.get(index) {
+                    let rect = egui::Rect::from_x_y_ranges(columns, rect.y_range());
+                    ui.painter().rect_stroke(rect.shrink(0.5), 2.0, outline, egui::StrokeKind::Inside);
+                }
+            }
             // 빈 칸이라는 안내는 줄이 들어갈 자리(머리 줄 아래)에 둔다. 첫 줄이 들어가면 그 자리를 줄이 차지한다.
             if self.rows.is_empty() {
                 ui.weak(tr!(
@@ -1757,10 +1852,41 @@ mod tests {
         tab.insert_key(4);
         assert_eq!(labels(&tab), ["LShift [down]", "A", "LShift [up] +0.7s"]);
 
-        // 나뉜 뒤에는 예전처럼 누름 → 뗌 → 눌렀다 뗌 순서로 바뀐다.
+        // 나뉜 누름 줄을 다시 누르면 짝과 한 줄로 합친다. 쉬는 시간은 뗌 쪽 것, 사이의 키는 뒤에 남는다.
         tab.cycle_action(0);
-        assert!(matches!(tab.rows[0], Row::Key(Action::Release { .. })));
-        assert_eq!(tab.rows.len(), 3);
+        assert_eq!(labels(&tab), ["LShift +0.7s", "A"]);
+        assert_eq!(tab.selection, [0]);
+        assert!(tab.row_error.is_none());
+    }
+
+    #[test]
+    fn a_split_modifier_merges_from_its_release_row_too() {
+        let mut tab = tab(MacroKind::Custom);
+        tab.select(0);
+        tab.insert_key(keys::LSHIFT);
+        tab.cycle_action(0); // Shift 누름, Shift 뗌
+        tab.insert_key(6); // 사이에 C
+        assert_eq!(labels(&tab), ["LShift [down]", "C", "LShift [up]"]);
+
+        tab.cycle_action(2);
+        assert_eq!(labels(&tab), ["LShift", "C"]);
+        assert_eq!(tab.selection, [0]);
+    }
+
+    #[test]
+    fn merging_skips_an_inner_pair_of_the_same_modifier() {
+        let mut tab = tab(MacroKind::Custom);
+        let (down, up) = (
+            Row::Key(Action::Press { key: keys::LSHIFT, delay: 0 }),
+            Row::Key(Action::Release { key: keys::LSHIFT, delay: 0 }),
+        );
+        tab.rows = vec![down.clone(), down.clone(), up.clone(), up.clone()];
+        assert_eq!(find_partner(&tab.rows, 0, keys::LSHIFT, true), Some(3));
+        assert_eq!(find_partner(&tab.rows, 2, keys::LSHIFT, false), Some(1));
+        // 짝이 없는 누름은 그 줄만 눌렀다 떼는 줄이 된다.
+        tab.rows = vec![down];
+        assert_eq!(tab.merge_modifier(0), 0);
+        assert_eq!(tab.rows, [Row::Key(Action::Tap { key: keys::LSHIFT, delay: 0 })]);
     }
 
     #[test]
